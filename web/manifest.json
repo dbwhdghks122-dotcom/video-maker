@@ -1,0 +1,1 @@
+{"name": "영상 만들기", "short_name": "영상 만들기", "start_url": "/", "display": "standalone", "background_color": "#f6f3ef", "theme_color": "#ff6a3d", "icons": [{"src": "/icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"}]}

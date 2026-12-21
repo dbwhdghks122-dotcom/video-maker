@@ -1,0 +1,2 @@
+이 폴더의 글꼴(주아, 고운돋움, 고운바탕, 나눔손글씨 펜)은 SIL Open Font License 1.1 무료 글꼴이에요.
+전문은 OFL.txt 를 보세요. 출처: Google Fonts

@@ -1,0 +1,9 @@
+opencv-python>=4.8
+numpy
+pillow
+imageio-ffmpeg
+pillow-heif
+fonttools
+qrcode
+yt-dlp[default]
+deno
