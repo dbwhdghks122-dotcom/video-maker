@@ -715,3 +715,89 @@ video { width: 100%; border-radius: 14px; background: #000; display: block; max-
 .fbox { display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: var(--r-s); background: var(--bg2); }
 .fbox > svg { width: 22px; height: 22px; color: var(--acc); flex: none; }
 .fbox b { display: block; font-size: 14.5px; }
+
+/* ---------- 사진 탭 정리 (v4.6.1) */
+.metabar { display: flex; align-items: center; gap: 8px; background: var(--card); box-shadow: var(--sh); border-radius: var(--r); padding: 8px 8px 8px 8px; margin-bottom: 12px; }
+.mrange { display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 12px; border-radius: 12px; border: 0; cursor: pointer; background: var(--acc-soft); color: var(--acc-ink); font-weight: 750; font-size: 14px; white-space: nowrap; }
+.mrange svg { width: 17px; height: 17px; }
+.mrange.none { background: var(--bg2); color: var(--sub); }
+.mstat { font-size: 13.5px; color: var(--sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.mstat b { color: var(--text); font-size: 14.5px; }
+.addbtn { flex: none; gap: 4px; }
+.addbtn svg { width: 16px; height: 16px; }
+.todo { background: var(--card); box-shadow: var(--sh); border-radius: var(--r); overflow: hidden; margin-bottom: 12px; }
+.trow { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; border: 0; background: transparent; cursor: pointer; padding: 12px 12px 12px 14px; }
+.todo .trow + .trow { border-top: 1px solid var(--line); }
+.trow .ic { width: 34px; height: 34px; border-radius: 11px; background: var(--bg2); color: var(--sub); display: grid; place-items: center; flex: none; }
+.trow .ic svg { width: 19px; height: 19px; }
+.trow .ic.warn { background: var(--warn-soft); color: var(--warn); }
+.trow .ic.acc { background: var(--acc-soft); color: var(--acc); }
+.trow b { display: block; font-size: 14.5px; }
+.trow small { display: block; color: var(--sub); font-size: 12.5px; margin-top: 1px; }
+.trow .chev { color: var(--faint); flex: none; display: grid; }
+.trow .chev svg { width: 18px; height: 18px; }
+.trow:active { background: var(--bg); }
+.sec-seg { align-items: center; margin-top: 22px; margin-bottom: 4px; }
+.seg.mini { flex: none; padding: 2px; border-radius: 11px; }
+.seg.mini button { min-height: 32px; padding: 0 12px; font-size: 13px; border-radius: 9px; }
+.sec-hint { margin: 0 4px 10px; color: var(--sub); font-size: 12.5px; }
+.emptydays { background: var(--card); box-shadow: var(--sh); border-radius: var(--r); margin-bottom: 12px; overflow: hidden; }
+.emptydays.open .chev svg { transform: rotate(90deg); }
+.edchips { padding: 0 14px 14px; }
+.menu label { border: 0; background: #fff; min-height: 50px; text-align: left; padding: 0 16px; font-weight: 600; font-size: 15px; cursor: pointer; display: flex; align-items: center; gap: 12px; }
+.menu label svg { width: 20px; height: 20px; color: var(--sub); }
+.menu label input { display: none; }
+/* 사진 탭 두 걸음 */
+.substeps { display: flex; align-items: center; gap: 6px; margin: -6px 0 14px; }
+.ss { flex: 1; display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 12px; border: 0; border-radius: 14px; background: var(--bg2); color: var(--sub); font-weight: 700; font-size: 14px; cursor: pointer; text-align: left; }
+.ss i { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-style: normal; font-size: 12px; font-weight: 800; background: #fff; color: var(--sub); flex: none; }
+.ss.on { background: var(--text); color: #fff; }
+.ss.on i { background: var(--acc); color: #fff; }
+.ss.done i { background: var(--ok); color: #fff; }
+.ss:disabled { opacity: .45; cursor: default; }
+.readycard { background: var(--ok-soft); border-radius: var(--r); padding: 14px 16px; margin-top: 2px; }
+.readycard b { display: block; font-size: 15.5px; color: #17663a; }
+.readycard small { color: #3f7a57; font-size: 12.5px; }
+.upnext { margin-top: 12px; }
+/* v4.7: 아이 탭 · 확인 목록 */
+.substeps.three .ss { padding: 0 9px; gap: 6px; font-size: 13px; }
+.rostercard .textarea { min-height: 170px; padding: 12px 13px; line-height: 1.6; }
+.faces3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.fc3 { border: 0; background: var(--card); border-radius: 16px; box-shadow: var(--sh); padding: 6px 6px 8px; cursor: pointer; text-align: center; }
+.fc3 .face { position: relative; aspect-ratio: 1; border-radius: 12px; overflow: hidden; background: var(--bg2); }
+.fc3 .face img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.fc3 .cnt { position: absolute; right: 5px; bottom: 5px; background: rgba(0,0,0,.55); color: #fff; font-size: 10.5px; font-weight: 700; border-radius: 99px; padding: 1px 6px; }
+.fc3 .mg { position: absolute; left: 5px; top: 5px; background: var(--acc); color: #fff; font-size: 10px; font-weight: 700; border-radius: 99px; padding: 1px 6px; }
+.fc3 .mg.auto { background: var(--ok); }
+.fc3 .nm { display: block; margin-top: 6px; font-weight: 750; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fc3 .nm.none { color: var(--acc); font-size: 12.5px; }
+.fc3.named { box-shadow: var(--sh), inset 0 0 0 2px var(--ok-soft); }
+.pfaces { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.pfaces img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 10px; display: block; }
+.namechips .chip { font-size: 15px; min-height: 40px; padding: 0 15px; font-weight: 700; }
+.namechips .chip.used { background: transparent; box-shadow: inset 0 0 0 1px var(--line2); color: var(--sub); }
+.namechips .chip small { font-size: 11px; font-weight: 600; }
+.cksec { font-size: 12px; font-weight: 750; color: var(--sub); margin: 10px 2px 0; }
+.ck.need .ci { background: var(--bad); }
+.okline { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.okchip { font-size: 12.5px; font-weight: 650; color: var(--ok); background: var(--ok-soft); border-radius: 99px; padding: 4px 10px; cursor: pointer; }
+/* 애매한 사진 고르기 */
+.pickhead { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; }
+.pdots { display: flex; gap: 4px; flex: 1; flex-wrap: wrap; }
+.pdots i { width: 16px; height: 5px; border-radius: 3px; background: var(--line2); }
+.pdots i.was { background: var(--ok); } .pdots i.on { background: var(--acc); width: 26px; }
+.pickhead small { color: var(--sub); font-weight: 700; }
+.pickq { margin: 4px 0 4px; font-size: 18px; letter-spacing: -0.02em; }
+.coach { background: var(--text); color: #fff; border-radius: 14px; padding: 11px 13px; font-size: 13px; line-height: 1.5; margin-bottom: 10px; position: relative; }
+.coach .btn { margin-left: 8px; background: var(--acc); color: #fff; }
+.pickgrid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+.pk { position: relative; padding: 0; border: 0; border-radius: 14px; overflow: hidden; cursor: pointer; background: var(--bg2); aspect-ratio: 1; box-shadow: inset 0 0 0 0 var(--acc); }
+.pk img { width: 100%; height: 100%; object-fit: cover; display: block; opacity: .55; transition: opacity .15s; }
+.pk.on img { opacity: 1; }
+.pk.on { box-shadow: 0 0 0 3px var(--acc); }
+.pk .rec { position: absolute; left: 7px; top: 7px; background: var(--sun); color: #5a3d00; font-size: 11.5px; font-weight: 800; border-radius: 99px; padding: 2px 8px; }
+.pk .why { position: absolute; left: 7px; bottom: 7px; right: 40px; text-align: left; background: rgba(0,0,0,.55); color: #fff; font-size: 11px; font-weight: 600; border-radius: 8px; padding: 2px 7px; }
+.pk .ck2 { position: absolute; right: 7px; bottom: 7px; width: 26px; height: 26px; border-radius: 50%; background: rgba(255,255,255,.85); display: grid; place-items: center; font-weight: 900; color: #fff; }
+.pk.on .ck2 { background: var(--acc); }
+.pickone img { width: 100%; max-height: 52vh; object-fit: contain; border-radius: 14px; background: var(--bg2); display: block; }
+.pickact { display: flex; gap: 8px; margin-top: 12px; }

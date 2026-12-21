@@ -656,13 +656,16 @@ def set_cluster_name(data, pr, cluster, name):
                 fn.pop(f["uid"], None)
 
 
+ADULT = "어른"          # 선생님·어른 얼굴 묶음 (아이 목록·엔딩 이름에서 빠짐)
+
+
 def children(data, pr):
     ex = set(pr.get("excluded", []))
     nm = cluster_names(data, pr)
     out = {}
     for f in data["faces"]:
         n = nm.get(f["cluster"])
-        if n and f["uid"] not in ex:
+        if n and n != ADULT and f["uid"] not in ex:
             out.setdefault(n, []).append(f)
     return dict(sorted(out.items()))
 

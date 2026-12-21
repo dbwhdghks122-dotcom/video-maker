@@ -481,7 +481,7 @@ function importFolder() {
   const r = S.st.range;
   folderSheet({ title: "PC 폴더에서 가져오기", desc: r ? `고른 폴더(안쪽 폴더까지)에서 ${rangeText(r)}에 찍은 사진·동영상만 가져와요. 원본은 그대로 둬요.` : "고른 폴더(안쪽 폴더까지)의 사진·동영상을 가져와요. 원본은 그대로 둬요. 기간을 정해두면 그 기간 사진만 가져와요.",
     pickLabel: r ? `여기서 ${rangeText(r)} 사진 가져오기` : "이 폴더 사진 가져오기",
-    onPick: async (p) => { try { await api("/api/import_folder", { path: p }); toast("사진을 찾아서 가져오는 중이에요"); await refresh(); render(); poll(); } catch (e) { fail(e); } } });
+    onPick: async (p) => { try { LS.set("pstep:" + S.st.folder, "up"); await api("/api/import_folder", { path: p }); toast("사진을 찾아서 가져오는 중이에요"); await refresh(); render(); poll(); } catch (e) { fail(e); } } });
 }
 
 /* ------------------------------------------------------------ 저장 위치 */
@@ -585,19 +585,30 @@ async function viewPhotos(n) {
   }
   const j = st.job;
   const analyzing = j && !j.done && (j.kind === "analyze" || j.kind === "import");
-  const head = ph("photos", "사진", st.analyzed ? `${st.photos + st.videos}장 · 사진을 눌러 크게 보고 골라요` : st.range ? `${rangeText(st.range)}에 찍은 사진을 올려주세요` : "3개월 치를 한 번에 올려주세요");
-  const top = [head];
+  /* 사진 탭은 두 걸음: ① 사진 올리기 → ② 활동별 사진 확인 (다 올리면 넘어가요) */
+  const step = photoStep();
+  const busyUp = !!S.up || analyzing;
+  const subs = h("div", { class: "substeps" }, [["up", "사진 올리기"], ["act", "활동별 사진 확인"]].map(([k, l], i) => {
+    const can = k === "up" || (st.analyzed && !busyUp);
+    return h("button", { class: "ss" + (step === k ? " on" : "") + (k === "up" && step === "act" ? " done" : ""), disabled: !can, onclick: () => setPhotoStep(k) },
+      h("i", {}, k === "up" && step === "act" ? "✓" : i + 1), h("span", {}, l));
+  }));
+  const head = ph("photos", "사진", step === "up" ? (st.range ? `${rangeText(st.range)}에 찍은 사진을 올려주세요` : "기간을 고르고 사진을 한 번에 올려주세요") : "활동별로 묶었어요. 이름을 붙이고 사진을 골라요");
+  const top = [head, subs];
   const nb = noticeBar(); if (nb) top.push(nb);
-  top.push(h("button", { class: "rangechip" + (st.range ? "" : " none"), onclick: rangeSheet }, svg(ICON.cal),
-    h("span", { class: "grow" }, st.range ? h("b", {}, `${mdw(st.range.from)} ~ ${mdw(st.range.to)}`) : h("b", {}, "사진 기간 정하기"),
-      h("small", {}, st.range ? `${daysOf(st.range.from, st.range.to)}일 · 이 기간에 찍은 사진만 들어가요` : "고르면 그 날짜에 찍은 사진만 들어가요")), h("span", { class: "badge" }, "바꾸기")));
-  if (S.up) top.push(uploadCard());
-  else if (analyzing) top.push(analyzeCard(j));
-  else top.push(uploadButtonCard());
-  if (!S.up && !analyzing && st.new_files > 0 && st.analyzed)
-    top.push(h("div", { class: "warnbox" }, h("span", { class: "grow" }, `분석 안 된 사진 ${st.new_files}장이 있어요.`), h("button", { class: "btn xs pri", onclick: analyze }, "분석하기")));
-  if (!st.analyzed) {
-    if (st.files && !S.up && !analyzing) top.push(h("div", { class: "card" }, h("p", { class: "desc" }, `사진 ${st.files}장이 올라와 있어요.`), h("button", { class: "btn pri big", onclick: analyze }, "분석 시작")));
+  if (step === "up") {
+    if (!busyUp) top.push(rangeChip(st));
+    if (S.up) top.push(uploadCard());
+    else if (analyzing) top.push(analyzeCard(j));
+    else top.push(uploadButtonCard());
+    if (!busyUp && st.files && !st.analyzed) top.push(h("div", { class: "card" }, h("p", { class: "desc" }, `사진 ${st.files}장이 올라와 있어요.`), h("button", { class: "btn pri big", onclick: analyze }, "분석 시작")));
+    if (!busyUp && st.analyzed) {
+      if (st.new_files > 0) top.push(h("div", { class: "warnbox" }, h("span", { class: "grow" }, `분석 안 된 사진 ${st.new_files}장이 있어요.`), h("button", { class: "btn xs pri", onclick: analyze }, "분석하기")));
+      top.push(h("div", { class: "readycard" }, h("b", {}, `사진 ${st.photos + st.videos}장 준비됐어요`),
+        h("small", {}, (st.outside ? `기간 밖 ${st.outside}장은 따로 모아뒀어요 · ` : "") + "더 올릴 사진이 없으면 다음으로 가요")));
+      top.push(h("button", { class: "next upnext", onclick: () => setPhotoStep("act") },
+        h("div", {}, h("small", {}, "다 올렸어요"), h("b", {}, "활동별 사진 확인하기")), h("span", { class: "arr" }, svg(ICON.chev))));
+    }
     setView(n, ...top); return;
   }
   if (!data("groups")) skeleton(n, head);
@@ -607,37 +618,65 @@ async function viewPhotos(n) {
   const named = groups.filter((g) => g.name).length;
   const offN = groups.reduce((a, g) => a + (g.count - g.active), 0);
   const outN = (G.outside || []).length;
-  if (outN) top.push(h("button", { class: "tipcard soft", onclick: outsideSheet }, h("span", { class: "ic" }, svg(ICON.off)),
-    h("div", { class: "grow" }, h("b", {}, `기간 밖 사진 ${outN}장`), h("small", {}, "영상에는 안 들어가요 · 눌러서 그래도 넣을 수 있어요")), h("span", { class: "badge" }, "보기")));
-  const nodes = [...top, h("div", { class: "card" }, h("div", { class: "stats" },
-    stat("사진", st.photos + st.videos, "장"), stat("활동", groups.length, "개"), stat("이름 붙임", named, `/${groups.length}`)),
-    offN ? h("p", { class: "hint" }, `영상에서 뺀 사진 ${offN}장 · 활동을 열면 회색으로 보여요`) : null)];
-  if (C && (C.items.length || (C.bursts || []).length)) {
-    const blur = C.items.length, bs = (C.bursts || []).length;
-    const bd = (C.bursts || []).reduce((a, b) => a + b.items.filter((x) => !x.keep).length, 0);
-    nodes.push(h("button", { class: "tipcard", onclick: () => cleanupSheet(C.items, C.bursts) }, h("span", { class: "ic" }, svg(ICON.sparkle)),
-      h("div", { class: "grow" }, h("b", {}, "정리 제안"), h("small", {}, [bs ? `비슷한 사진 ${bs}묶음 → 잘 나온 한 장만 (${bd}장 빼기)` : "", blur ? `흐린 사진 ${blur}장` : ""].filter(Boolean).join(" · "))),
-      h("span", { class: "badge warn" }, "확인")));
+  top.push(h("div", { class: "metabar" },
+    h("button", { class: "mrange" + (st.range ? "" : " none"), onclick: rangeSheet }, svg(ICON.cal), st.range ? rangeText(st.range) : "기간 정하기"),
+    h("div", { class: "mstat grow" }, h("b", {}, `${st.photos + st.videos}장`), ` · 활동 ${groups.length}개`, offN ? h("span", { class: "muted" }, ` · ${offN}장 뺌`) : null),
+    h("button", { class: "btn sm soft addbtn", onclick: () => setPhotoStep("up") }, svg(ICON.up), "더 올리기")));
+  /* 할 일: 정리 제안 · 기간 밖 · AI 이름 */
+  const todo = [];
+  const trow = (icon, tone, title, sub, fn) => h("button", { class: "trow", onclick: fn }, h("span", { class: "ic " + tone }, svg(icon)),
+    h("div", { class: "grow" }, h("b", {}, title), sub ? h("small", {}, sub) : null), h("span", { class: "chev" }, svg(ICON.chev)));
+  const sure = C ? (C.bursts || []).filter((b) => !b.unsure && b.items.some((x) => !x.keep)) : [];
+  const unsureQ = C ? [...(C.bursts || []).filter((b) => b.unsure).map((b) => ({ t: "b", b })), ...(C.maybe || []).map((m) => ({ t: "m", m }))] : [];
+  if (unsureQ.length) todo.push(trow(ICON.select, "acc", `애매한 사진 ${unsureQ.length}개 골라주세요`, "비슷해서 못 고른 사진 · 넣을지 애매한 사진을 하나씩 물어봐요", () => pickFlow(unsureQ)));
+  if (C && (C.items.length || sure.length)) {
+    const blur = C.items.length, bs = sure.length;
+    const bd = sure.reduce((a, b) => a + b.items.filter((x) => !x.keep).length, 0);
+    todo.push(trow(ICON.sparkle, "warn", bs ? `비슷한 사진 ${bs}묶음 정리` : `흐린 사진 ${blur}장 정리`,
+      [bs ? `잘 나온 한 장만 남기기 (${bd}장 빼기)` : "", bs && blur ? `흐린 사진 ${blur}장` : ""].filter(Boolean).join(" · "), () => cleanupSheet(C.items, sure)));
   }
+  if (outN) todo.push(trow(ICON.off, "", `기간 밖 사진 ${outN}장`, "영상에 안 들어가요 · 넣을 사진 고르기", outsideSheet));
   if (st.ai && st.ai.scene && named < groups.length) {
     const hasAi = groups.some((g) => (g.ai_names || []).length);
-    nodes.push(h("button", { class: "tipcard", onclick: async () => { try { await api("/api/ai/names", {}); toast("AI가 사진을 보고 활동 이름을 찾고 있어요"); poll(); } catch (e) { fail(e); } } },
-      h("span", { class: "ic" }, svg(ICON.sparkle)), h("div", { class: "grow" }, h("b", {}, hasAi ? "AI 활동 이름 다시 찾기" : "AI로 활동 이름 찾기"),
-        h("small", {}, hasAi ? "활동을 누르면 'AI 추천' 이름이 맨 위에 있어요" : "사진을 보고 '고구마 캐기' 같은 이름을 추천해요")), h("span", { class: "badge acc" }, "AI")));
+    todo.push(trow(ICON.sparkle, "acc", hasAi ? "AI 활동 이름 다시 찾기" : "AI로 활동 이름 찾기", hasAi ? "활동을 누르면 'AI 추천' 이름이 맨 위에 있어요" : "사진을 보고 '고구마 캐기' 같은 이름을 추천해요",
+      async () => { try { await api("/api/ai/names", {}); toast("AI가 사진을 보고 활동 이름을 찾고 있어요"); poll(); } catch (e) { fail(e); } }));
   }
+  const nodes = [...top];
+  if (todo.length) nodes.push(h("div", { class: "todo" }, todo));
   const byDate = LS.get("photo_view") === "date";
-  nodes.push(h("div", { class: "seg viewseg" }, h("button", { class: byDate ? "" : "on", onclick: () => { LS.set("photo_view", ""); rerender(); } }, "활동별"),
-    h("button", { class: byDate ? "on" : "", onclick: () => { LS.set("photo_view", "date"); rerender(); } }, "날짜별")));
+  nodes.push(h("div", { class: "sec-title sec-seg" }, h("h2", {}, byDate ? "날짜별 사진" : "활동별 사진"),
+    h("div", { class: "seg mini" }, h("button", { class: byDate ? "" : "on", onclick: () => { LS.set("photo_view", ""); rerender(); } }, "활동별"),
+      h("button", { class: byDate ? "on" : "", onclick: () => { LS.set("photo_view", "date"); rerender(); } }, "날짜별"))));
   if (byDate) nodes.push(...dateView(groups, st.range));
   else {
-    nodes.push(h("div", { class: "sec-title" }, h("h2", {}, "활동별 사진"), h("span", {}, named < groups.length ? "이름을 붙이면 영상에 장면 제목으로 나와요" : "눌러서 사진 고르기")));
+    nodes.push(h("p", { class: "sec-hint" }, named < groups.length ? `이름 붙인 활동 ${named}/${groups.length} · 이름을 붙이면 영상에 장면 제목으로 나와요` : "모든 활동에 이름을 붙였어요 · 눌러서 사진 고르기"));
     groups.forEach((g) => nodes.push(groupCard(g)));
   }
   nodes.push(nextBtn("photos"));
   setView(n, ...nodes);
 }
+function photoStep() {
+  const st = S.st;
+  if (!st.analyzed || S.up || (st.job && !st.job.done && (st.job.kind === "analyze" || st.job.kind === "import"))) return "up";
+  return LS.get("pstep:" + st.folder, "act") === "up" ? "up" : "act";
+}
+function setPhotoStep(k) { LS.set("pstep:" + S.st.folder, k); window.scrollTo(0, 0); S.keepScroll = false; render(); }
 const stat = (k, v, u) => h("div", { class: "stat" }, h("div", { class: "k" }, k), h("div", { class: "v" }, v, u ? h("small", {}, u) : null));
 
+const rangeChip = (st) => h("button", { class: "rangechip" + (st.range ? "" : " none"), onclick: rangeSheet }, svg(ICON.cal),
+  h("span", { class: "grow" }, st.range ? h("b", {}, `${mdw(st.range.from)} ~ ${mdw(st.range.to)}`) : h("b", {}, "사진 기간 정하기"),
+    h("small", {}, st.range ? `${daysOf(st.range.from, st.range.to)}일 · 이 기간에 찍은 사진만 들어가요` : "고르면 그 날짜에 찍은 사진만 들어가요")), h("span", { class: "badge" }, "바꾸기"));
+function addSheet() {
+  const inp = h("input", { type: "file", multiple: true, accept: "image/*,video/*", onchange: (e) => { const f = [...e.target.files]; e.target.value = ""; closeSheet(); if (f.length) setTimeout(() => uploadFiles(f), 120); } });
+  const later = (fn) => () => { closeSheet(); setTimeout(fn, 320); };
+  openSheet("사진 추가", h("div", {},
+    h("p", { class: "desc" }, (S.st.range ? `${rangeText(S.st.range)}에 찍은 사진만 들어가요. ` : "") + "이미 올린 사진은 알아서 건너뛰어요."),
+    h("div", { class: "menu" },
+      h("label", { class: "filebtn" }, svg(ICON.up), IS_PC() ? "사진 고르기" : "갤러리에서 고르기", inp),
+      h("button", { onclick: later(importFolder) }, svg(ICON.folder), S.st.range ? `PC 폴더에서 ${rangeText(S.st.range)} 사진만 가져오기` : "PC 폴더에서 가져오기"),
+      IS_PC() ? h("button", { onclick: () => api("/api/open_path", { path: S.st.folder }) }, svg(ICON.folder), "프로젝트 폴더 열기 (직접 복사)") : null),
+    h("button", { class: "btn ghost sm", style: { width: "100%", marginTop: "10px" }, onclick: later(analyze) }, "사진 다시 분석하기")));
+}
 function uploadButtonCard() {
   const inp = h("input", { type: "file", multiple: true, accept: "image/*,video/*", onchange: (e) => { const f = [...e.target.files]; e.target.value = ""; if (f.length) uploadFiles(f); } });
   const first = !S.st.analyzed && !S.st.files;
@@ -733,6 +772,7 @@ async function uploadFiles(files) {
   const key = (f) => `${f.name}|${f.size}|${f.lastModified}`;
   const todo = files.filter((f) => !have.has(key(f)));
   if (!todo.length) { toast("모두 이미 올라와 있어요"); return; }
+  LS.set("pstep:" + S.st.folder, "up");     // 다 올릴 때까지 '사진 올리기' 걸음에 머무름
   S.up = { total: todo.length, done: 0, failed: 0, skipped: files.length - todo.length, t0: Date.now(), cancel: false };
   keepAwake(true);
   render();
@@ -775,11 +815,13 @@ function dateView(groups, range) {
     const z = z0 > ymd(new Date()) ? ymd(new Date()) : z0;
     const empty = [];
     for (let d = pday(a); ymd(d) <= z; d = addDays(d, 1)) { const wd = d.getDay(); if (wd && wd < 6 && !byDay[ymd(d)]) empty.push(ymd(d)); }
-    if (empty.length) out.push(h("div", { class: "card emptydays" }, h("div", { class: "card-h" }, h("h3", {}, `사진 없는 평일 ${empty.length}일`), h("span", { class: "small muted" }, "빠뜨린 날이 있는지 확인해요")),
-      h("div", { class: "chips" }, empty.slice(0, 40).map((k) => h("span", { class: "chip ed" }, `${md(k)} ${WD[pday(k).getDay()]}`)), empty.length > 40 ? h("span", { class: "chip ed" }, `외 ${empty.length - 40}일`) : null),
-      h("p", { class: "hint", style: { marginTop: "8px" } }, "공휴일·방학이면 괜찮아요. 사진이 있으면 그날 사진을 더 올려주세요.")));
+    const open = !!S.emptyOpen;
+    if (empty.length) out.push(h("div", { class: "emptydays" + (open ? " open" : "") },
+      h("button", { class: "trow", onclick: () => { S.emptyOpen = !open; rerender(); } }, h("span", { class: "ic warn" }, svg(ICON.cal)),
+        h("div", { class: "grow" }, h("b", {}, `사진 없는 평일 ${empty.length}일`), h("small", {}, open ? "공휴일·방학이면 괜찮아요" : "빠뜨린 날이 있는지 눌러서 확인")), h("span", { class: "chev" }, svg(ICON.back))),
+      open ? h("div", { class: "chips edchips" }, empty.slice(0, 40).map((k) => h("span", { class: "chip ed" }, `${md(k)} ${WD[pday(k).getDay()]}`)), empty.length > 40 ? h("span", { class: "chip ed" }, `외 ${empty.length - 40}일`) : null) : null));
   }
-  out.push(h("div", { class: "sec-title" }, h("h2", {}, "날짜별 사진"), h("span", {}, `${days.length}일 · 눌러서 크게 보기`)));
+  out.push(h("p", { class: "sec-hint" }, `${days.length}일 · 날짜를 눌러 크게 보기`));
   days.forEach((k) => {
     const its = byDay[k].sort((x, y) => (x.date < y.date ? -1 : 1));
     const acts = [...new Set(its.filter((it) => it.gnamed).map((it) => it.gname))];
@@ -1018,6 +1060,47 @@ function viewer(list, index, ctx = {}) {
   document.addEventListener("keydown", key);
   openSheet("", body, { viewer: true, onClose: () => { document.removeEventListener("keydown", key); S.dirty = true; } });
 }
+/* 애매한 사진 하나씩 고르기: 비슷한 사진 중 고르기 / 넣을지 말지 */
+function pickFlow(queue) {
+  let i = 0, done = 0;
+  const pick = new Map();      // 묶음별로 고른 사진
+  const coach = () => !LS.get("pick_coach") ? h("div", { class: "coach" }, h("b", {}, "★는 프로그램이 고른 사진이에요."), " 더 마음에 드는 사진을 눌러서 바꾸고 '이걸로'를 눌러요. 여러 장 눌러도 돼요.",
+    h("button", { class: "btn xs", onclick: () => { LS.set("pick_coach", "1"); paintSheet(); } }, "알겠어요")) : null;
+  const finish = () => { closeSheet(); stale("groups", "plan", "cleanup"); S.dirty = true; afterSheets(); toast(done ? `${done}개 골랐어요` : "다음에 골라도 돼요"); };
+  const next = () => { i++; done++; if (i >= queue.length) finish(); else paintSheet(); };
+  const send = async (paths, patch) => { if (!paths.length) return; await api("/api/item", { paths, ...patch }); paths.forEach((p) => applyLocal(p, patch)); };
+  const body = () => {
+    const q = queue[i];
+    if (!q) return h("div");
+    const head = h("div", { class: "pickhead" }, h("div", { class: "pdots" }, queue.map((_, k) => h("i", { class: k < i ? "was" : k === i ? "on" : "" }))), h("small", {}, `${i + 1} / ${queue.length}`));
+    if (q.t === "b") {
+      const b = q.b;
+      if (!pick.has(b.id)) pick.set(b.id, new Set([b.items[0].path]));
+      const sel = pick.get(b.id);
+      return h("div", {}, head, h("h3", { class: "pickq" }, `비슷한 사진 ${b.items.length}장 · 어떤 걸 넣을까요?`),
+        h("p", { class: "small muted", style: { margin: "0 0 10px" } }, "차이가 작아서 프로그램이 못 정했어요. 고르지 않은 사진은 영상에서 빠져요 (지우지는 않아요)."),
+        coach(),
+        h("div", { class: "pickgrid" + (b.items.length > 4 ? " many" : "") }, b.items.map((x) => h("button", { class: "pk" + (sel.has(x.path) ? " on" : ""), onclick: () => {
+          if (sel.has(x.path)) { if (sel.size > 1) sel.delete(x.path); } else sel.add(x.path); paintSheet(); } },
+          h("img", { src: media(x.mid || x.thumb), alt: "" }), x.best ? h("span", { class: "rec" }, "★ 추천") : null,
+          x.why && x.why.length ? h("span", { class: "why" }, x.why[0]) : null, h("span", { class: "ck2" }, sel.has(x.path) ? "✓" : "")))),
+        h("div", { class: "pickact" },
+          h("button", { class: "btn ghost", onclick: async () => { try { await send(b.items.map((x) => x.path), { bkeep: true }); next(); } catch (e) { fail(e); } } }, "다 넣기"),
+          h("button", { class: "btn pri grow big", onclick: async () => { try { await send(b.items.filter((x) => !sel.has(x.path)).map((x) => x.path), { off: true }); await send([...sel], { bkeep: true }); next(); } catch (e) { fail(e); } } },
+            sel.size > 1 ? `${sel.size}장 넣기 · 다음` : "이걸로 · 다음")),
+        h("button", { class: "btn xs ghost", style: { width: "100%", marginTop: "6px" }, onclick: () => { i++; if (i >= queue.length) finish(); else paintSheet(); } }, "나중에 정할게요"));
+    }
+    const m = q.m;
+    return h("div", {}, head, h("h3", { class: "pickq" }, "이 사진, 넣을까요?"),
+      h("p", { class: "small muted", style: { margin: "0 0 10px" } }, `${m.reason} · 아이 표정이 좋으면 넣어도 괜찮아요.`),
+      h("div", { class: "pickone" }, h("img", { src: media(m.mid || m.thumb), alt: "" })),
+      h("div", { class: "pickact" },
+        h("button", { class: "btn gray grow big", onclick: async () => { try { await send([m.path], { off: true }); next(); } catch (e) { fail(e); } } }, "빼기"),
+        h("button", { class: "btn pri grow big", onclick: async () => { try { await send([m.path], { bkeep: true }); next(); } catch (e) { fail(e); } } }, "넣기")),
+      h("button", { class: "btn xs ghost", style: { width: "100%", marginTop: "6px" }, onclick: () => { i++; if (i >= queue.length) finish(); else paintSheet(); } }, "나중에 정할게요"));
+  };
+  openSheet("애매한 사진 고르기", body, { onClose: () => { stale("groups", "plan", "cleanup"); S.dirty = true; } });
+}
 function cleanupSheet(items, bursts) {
   bursts = bursts || [];
   const sel = new Set(items.map((x) => x.path));                 // 흐린 사진: 뺄 것
@@ -1061,42 +1144,70 @@ function cleanupSheet(items, bursts) {
 }
 
 /* ------------------------------------------------------------ 2. 아이 */
+/* 걸음 표시 (사진·아이 탭 공통) */
+function stepBar(items, cur, pick) {
+  const ci = items.findIndex((x) => x[0] === cur);
+  return h("div", { class: "substeps" + (items.length > 2 ? " three" : "") }, items.map(([k, l, can], i) =>
+    h("button", { class: "ss" + (k === cur ? " on" : "") + (i < ci ? " done" : ""), disabled: can === false, onclick: () => pick(k) },
+      h("i", {}, i < ci ? "✓" : i + 1), h("span", {}, l))));
+}
+const kStepKey = () => "kstep:" + S.st.folder;
+function setKidStep(k) { LS.set(kStepKey(), k); window.scrollTo(0, 0); S.keepScroll = false; render(); }
 async function viewKids(n) {
-  const head = ph("kids", "아이", "얼굴에 이름을 붙이면 고르게 나오고 엔딩에 이름이 나와요");
-  if (!data("clusters")) skeleton(n, head);
+  const head0 = ph("kids", "아이", "");
+  if (!data("clusters")) skeleton(n, head0);
   let C, P;
-  try { [C, P] = await need("clusters", "plan"); } catch (e) { return setView(n, head, errBox(e)); }
-  const named = C.clusters.filter((c) => c.name).length;
-  const cnt = {}; C.clusters.forEach((c) => { if (c.name) cnt[c.name] = (cnt[c.name] || 0) + 1; });
-  const pv = (P && P.privacy) || {};
-  autoN = C.auto_named || [];
-  const dl = h("datalist", { id: "roster" }, (C.roster || []).map((r) => h("option", { value: r })));
-  const missing = (C.roster || []).filter((r) => !C.kids[r]);
-  const nodes = [head, h("div", { class: "card" }, h("div", { class: "card-h" }, h("h3", {}, "반 명단"), h("button", { class: "btn xs gray", onclick: rosterSheet }, (C.roster || []).length ? "고치기" : "붙여넣기")),
-    h("p", { class: "desc", style: { margin: 0 } }, (C.roster || []).length ? `${C.roster.length}명 중 ${C.roster.length - missing.length}명을 사진에서 찾았어요.` : "명단을 붙여넣으면 이름 칸이 자동완성되고 못 찾은 아이를 알려줘요."),
-    (C.roster || []).length ? h("div", { class: "roster" }, C.roster.map((r) => h("span", { class: "badge " + (C.kids[r] ? "ok" : "warn") }, (C.kids[r] ? "✓ " : "? ") + r))) : null,
-    missing.length ? h("p", { class: "hint" }, `물음표 아이는 아직 얼굴 묶음에 이름이 없어요. 아래 얼굴 중에서 찾아 이름을 붙여주세요.`) : null)];
-  const stats = (P && P.stats) || [];
-  const hiddenNames = Object.keys(pv);
-  if (stats.length || hiddenNames.length) {
-    const mx = Math.max(...stats.map((s) => s.weight), 1);
-    nodes.push(h("div", { class: "sec-title" }, h("h2", {}, "아이별 등장"), h("span", {}, "눌러서 사진 보기 · 크게 / 전체")),
-      h("div", { class: "card", style: { padding: "8px 12px" } }, h("div", { class: "fair" },
-        stats.map((s) => h("div", { class: "k" + (s.low ? " low" : ""), onclick: () => kidSheet(s.name) }, h("b", {}, s.name),
-          h("div", { class: "bar-p" }, h("i", { style: { width: Math.round(100 * s.weight / mx) + "%" } })),
-          s.low ? h("span", { class: "badge warn" }, "적게 나와요") : h("span", {}, `${s.single} / ${s.photos}장`), svg(ICON.chev))),
-        hiddenNames.map((nm) => h("div", { class: "k hid", onclick: () => kidSheet(nm) }, h("b", {}, nm), h("div", { class: "small muted" }, pv[nm] === "out" ? "사진 빼기" : "얼굴 가리기"), h("span", {}, "초상권"), svg(ICON.chev)))),
-        stats.some((s) => s.low) ? h("p", { class: "hint", style: { padding: "0 4px 6px" } }, "적게 나오는 아이를 누르고 '잘 나온 사진 크게'를 누르면 더 나와요.") : null));
-  }
+  try { [C, P] = await need("clusters", "plan"); } catch (e) { return setView(n, head0, errBox(e)); }
+  const roster = C.roster || [];
   const minCnt = Math.max(4, Math.min(10, Math.round((S.st.photos || 0) * 0.02)));
-  const big = C.clusters.filter((c) => c.name || c.count >= minCnt || S.showSmall);
-  const small = C.clusters.length - big.length;
-  if (autoN.length) nodes.push(h("div", { class: "note", style: { marginTop: "14px" } }, h("b", {}, `지난번 얼굴로 ${autoN.length}명 이름을 채웠어요. `), "'자동' 표시가 맞는지 얼굴을 보고 확인해 주세요. 틀리면 이름 칸을 고치면 돼요."));
-  nodes.push(h("div", { class: "sec-title" }, h("h2", {}, "얼굴 묶음"), h("span", {}, `이름 ${named} / ${C.clusters.length} · 얼굴을 누르면 확인`)), dl,
-    h("div", { class: "faces" }, big.map((c) => faceCard(c, cnt, pv))),
-    small ? h("button", { class: "btn gray", style: { width: "100%", marginTop: "10px" }, onclick: () => { S.showSmall = true; S.keepScroll = true; render(); } }, `사진이 적은 묶음 ${small}개 더 보기`) : null,
-    h("p", { class: "hint", style: { textAlign: "center" } }, "같은 아이가 두 칸이면 같은 이름을 쓰면 합쳐져요. 선생님·어른은 비워두세요."),
-    nextBtn("kids"));
+  const main = C.clusters.filter((c) => c.name || c.count >= minCnt);
+  const todoFaces = main.filter((c) => !c.name);
+  let step = LS.get(kStepKey(), "");
+  if (!step) step = !roster.length ? "list" : todoFaces.length ? "name" : "check";
+  const head = ph("kids", "아이", step === "list" ? "반 명단을 넣으면 이름을 눌러서 고를 수 있어요" : step === "name" ? "얼굴을 누르고 이름을 골라요. 다 하면 다음 얼굴로 넘어가요" : "아이들이 골고루 나오는지 확인해요");
+  const bar = stepBar([["list", "반 명단"], ["name", "얼굴에 이름"], ["check", "골고루 확인"]], step, setKidStep);
+  const nodes = [head, bar];
+  const cnt = {}; C.clusters.forEach((c) => { if (c.name) cnt[c.name] = (cnt[c.name] || 0) + 1; });
+  autoN = C.auto_named || [];
+  if (step === "list") {
+    const ta = h("textarea", { class: "textarea", rows: 8, placeholder: "반 아이들 이름을 붙여넣으세요\n(줄바꿈·쉼표·띄어쓰기 모두 괜찮아요)" });
+    ta.value = roster.join("\n");
+    const save = async () => {
+      const names = [...new Set(ta.value.split(/[\n,\t]+|\s{2,}/).map((x) => x.trim()).filter(Boolean))];
+      try { await api("/api/roster", { roster: names }); D.clusters.data.roster = names; stale("clusters", "plan"); toast(names.length ? `${names.length}명 저장했어요` : "명단 없이 갈게요"); setKidStep("name"); } catch (e) { fail(e); }
+    };
+    nodes.push(h("div", { class: "card rostercard" }, h("h3", {}, "반 명단"), h("p", { class: "desc" }, "이름을 눌러서 고를 수 있고, 엔딩 크레딧 순서와 '사진에 없는 아이' 확인에 써요."), ta,
+      h("button", { class: "btn pri big", style: { width: "100%", marginTop: "12px" }, onclick: save }, roster.length ? "저장하고 다음" : "저장하고 얼굴에 이름 붙이기")),
+      h("button", { class: "btn ghost", style: { width: "100%" }, onclick: () => setKidStep("name") }, "명단 없이 하기"));
+    return setView(n, ...nodes);
+  }
+  if (step === "name") {
+    const named = main.filter((c) => c.name).length;
+    const small = C.clusters.length - main.length;
+    nodes.push(h("div", { class: "metabar" }, h("div", { class: "mstat grow", style: { paddingLeft: "6px" } }, h("b", {}, `이름 ${named} / ${main.length}`), todoFaces.length ? ` · 남은 얼굴 ${todoFaces.length}` : " · 다 붙였어요"),
+      todoFaces.length ? h("button", { class: "btn sm pri", onclick: () => namePicker(todoFaces[0], cnt) }, "차례로 붙이기") : null));
+    if (autoN.length) nodes.push(h("div", { class: "note" }, h("b", {}, `지난번 얼굴로 ${autoN.length}명을 채웠어요. `), "'자동' 표시가 맞는지 확인해 주세요."));
+    const list = S.showSmall ? C.clusters : main;
+    nodes.push(h("div", { class: "faces3" }, list.map((c) => faceCard(c, cnt))),
+      small ? h("button", { class: "btn gray", style: { width: "100%", marginTop: "10px" }, onclick: () => { S.showSmall = !S.showSmall; S.keepScroll = true; render(); } }, S.showSmall ? "사진이 적은 묶음 접기" : `사진이 적은 묶음 ${small}개 더 보기`) : null,
+      h("p", { class: "sec-hint", style: { textAlign: "center", marginTop: "10px" } }, "같은 아이가 두 칸이면 같은 이름을 고르면 합쳐져요. 선생님·어른은 '어른'을 골라요."),
+      h("button", { class: "next upnext", onclick: () => setKidStep("check") }, h("div", {}, h("small", {}, todoFaces.length ? "나머지는 나중에 해도 돼요" : "이름을 다 붙였어요"), h("b", {}, "골고루 나오는지 확인하기")), h("span", { class: "arr" }, svg(ICON.chev))));
+    return setView(n, ...nodes);
+  }
+  const missing = roster.filter((r) => !C.kids[r]);
+  const stats = (P && P.stats) || [];
+  if (missing.length) nodes.push(h("div", { class: "todo" }, h("button", { class: "trow", onclick: () => setKidStep("name") }, h("span", { class: "ic warn" }, svg(ICON.kids)),
+    h("div", { class: "grow" }, h("b", {}, `사진에서 못 찾은 아이 ${missing.length}명`), h("small", {}, missing.join(", "))), h("span", { class: "chev" }, svg(ICON.chev)))));
+  if (stats.length) {
+    const mx = Math.max(...stats.map((x) => x.weight), 1);
+    nodes.push(h("div", { class: "sec-title" }, h("h2", {}, "아이별 등장"), h("span", {}, "눌러서 사진 보기")),
+      h("div", { class: "card", style: { padding: "8px 12px" } }, h("div", { class: "fair" },
+        stats.map((x) => h("div", { class: "k" + (x.low ? " low" : ""), onclick: () => kidSheet(x.name) }, h("b", {}, x.name),
+          h("div", { class: "bar-p" }, h("i", { style: { width: Math.round(100 * x.weight / mx) + "%" } })),
+          x.low ? h("span", { class: "badge warn" }, "적게 나와요") : h("span", {}, `${x.single} / ${x.photos}장`), svg(ICON.chev)))),
+        stats.some((x) => x.low) ? h("p", { class: "hint", style: { padding: "0 4px 6px" } }, "적게 나오는 아이를 누르고 '잘 나온 사진 크게'를 누르면 더 나와요.") : null));
+  } else nodes.push(h("div", { class: "card" }, h("p", { class: "desc", style: { margin: 0 } }, "얼굴에 이름을 붙이면 아이별로 몇 장 나오는지 보여줘요.")));
+  nodes.push(nextBtn("kids"));
   setView(n, ...nodes);
 }
 const pend = {};
@@ -1105,16 +1216,42 @@ const flushNames = debounce(async () => {
   try { D.clusters.data = await api("/api/names", { names }); stale("plan"); refresh(); } catch (e) { fail(e); }
 }, 600);
 let autoN = [];
-function faceCard(c, cnt, pv) {
-  const inp = h("input", { class: "input", value: c.name, placeholder: "이름", spellcheck: false, enterkeyhint: "next", autocomplete: "off",
-    oninput: (e) => { c.name = e.target.value.trim(); pend[c.cluster] = e.target.value; e.target.closest(".fcard").classList.toggle("named", !!c.name); flushNames(); },
-    onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); const all = [...document.querySelectorAll(".fcard .input")]; const nx = all[all.indexOf(e.target) + 1]; if (nx) nx.focus(); else e.target.blur(); } } });
-  inp.setAttribute("list", "roster");
-  return h("div", { class: "fcard" + (c.name ? " named" : "") },
-    h("div", { class: "face", onclick: () => faceSheet(c) }, h("img", { src: media(c.faces[0]), loading: "lazy", decoding: "async", alt: "" }),
-      c.name && pv[c.name] ? h("span", { class: "pvb" }, pv[c.name] === "out" ? "사진 뺌" : "얼굴 가림") : c.name && cnt[c.name] > 1 ? h("span", { class: "mg" }, "합쳐짐") :
-        c.name && (autoN || []).includes(c.name) ? h("span", { class: "mg auto" }, "자동") : null, h("span", { class: "cnt" }, `사진 ${c.count}`)),
-    inp);
+function faceCard(c, cnt) {
+  return h("button", { class: "fc3" + (c.name ? " named" : ""), onclick: () => namePicker(c, cnt) },
+    h("div", { class: "face" }, h("img", { src: media(c.faces[0]), loading: "lazy", decoding: "async", alt: "" }),
+      c.name && cnt[c.name] > 1 ? h("span", { class: "mg" }, "합쳐짐") : c.name && (autoN || []).includes(c.name) ? h("span", { class: "mg auto" }, "자동") : null,
+      h("span", { class: "cnt" }, c.count)),
+    h("span", { class: "nm" + (c.name ? "" : " none") }, c.name || "이름 고르기"));
+}
+/* 얼굴 하나에 이름 고르기 → 고르면 다음 이름 없는 얼굴로 */
+async function namePicker(c, cnt) {
+  let faces = [];
+  try { faces = (await api("/api/cluster_faces?c=" + c.cluster)).faces.filter((f) => !f.off).slice(0, 8); } catch (e) {}
+  const C = data("clusters"), roster = C.roster || [];
+  const used = new Set(C.clusters.filter((x) => x.name && x.cluster !== c.cluster).map((x) => x.name));
+  const inp = h("input", { class: "input", value: c.name || "", placeholder: "이름 직접 쓰기", enterkeyhint: "done", onkeydown: (e) => { if (e.key === "Enter") setName(inp.value.trim()); } });
+  const setName = async (name) => {
+    try {
+      D.clusters.data = await api("/api/names", { names: { [c.cluster]: name } }); stale("plan"); refresh();
+      const C2 = data("clusters");
+      const minCnt = Math.max(4, Math.min(10, Math.round((S.st.photos || 0) * 0.02)));
+      const nx = C2.clusters.find((x) => !x.name && x.cluster !== c.cluster && (x.count >= minCnt || S.showSmall));
+      history.back();
+      S.dirty = true;
+      if (name) toast(name === "어른" ? "어른으로 표시했어요 (영상 이름에서 빠져요)" : `${name} 이름을 붙였어요`);
+      if (nx && name !== null) setTimeout(() => namePicker(nx, cnt), 320);
+    } catch (e) { fail(e); }
+  };
+  const chips = [...roster.filter((r) => !used.has(r)), ...roster.filter((r) => used.has(r))];
+  openSheet(c.name ? `${c.name} 얼굴` : "이 친구는 누구예요?", h("div", {},
+    h("div", { class: "pfaces" }, (faces.length ? faces.map((f) => f.url) : c.faces.slice(0, 8)).map((u) => h("img", { src: media(u), alt: "" }))),
+    h("p", { class: "small muted", style: { margin: "6px 0 10px" } }, `사진 ${c.count}장에 나왔어요. 다른 얼굴이 섞였으면 `, h("a", { href: "#", onclick: (e) => { e.preventDefault(); history.back(); setTimeout(() => faceSheet(c), 300); } }, "섞인 얼굴 빼기")),
+    chips.length ? h("div", { class: "chips namechips" }, chips.map((r) => h("button", { class: "chip" + (r === c.name ? " on" : used.has(r) ? " used" : ""), onclick: () => setName(r) }, r, used.has(r) ? h("small", {}, " 합치기") : null))) : null,
+    h("div", { class: "row", style: { marginTop: "12px" } }, inp, h("button", { class: "btn", onclick: () => setName(inp.value.trim()) }, "확인")),
+    h("div", { class: "row", style: { marginTop: "10px" } },
+      h("button", { class: "btn ghost grow", onclick: () => setName("어른") }, "선생님·어른"),
+      h("button", { class: "btn ghost grow", onclick: () => { history.back(); const C2 = data("clusters"); const i = C2.clusters.indexOf(C2.clusters.find((x) => x.cluster === c.cluster));
+        const nx = C2.clusters.slice(i + 1).find((x) => !x.name); if (nx) setTimeout(() => namePicker(nx, cnt), 320); } }, "모르겠어요 · 다음"))));
 }
 async function faceSheet(c) {
   let faces = [];
@@ -1138,12 +1275,6 @@ async function kidSheet(name) {
     return h("div", {},
       h("div", { class: "kidhead" }, face ? h("img", { src: media(face[0]), alt: "" }) : null,
         h("div", {}, h("div", { class: "n" }, name), h("div", { class: "small muted" }, `나온 사진 ${its.length}장 · 크게 지정 ${singles}장`))),
-      h("div", { class: "field" }, h("label", {}, "영상에 나오는 방식 (초상권)"),
-        h("div", { class: "seg" }, [["", "그대로"], ["blur", "얼굴 가리기"], ["out", "사진 빼기"]].map(([v, l]) => h("button", { class: mode === v ? "on" : "", onclick: async () => {
-          try { await api("/api/privacy", { name, mode: v || null }); K.mode = v; stale("plan", "clusters"); S.dirty = true; paintSheet();
-            toast(v === "out" ? `${name}이(가) 나온 사진을 모두 뺐어요` : v === "blur" ? `${name}의 얼굴을 가려요` : "그대로 나오게 했어요"); } catch (e) { fail(e); } } }, l))),
-        mode ? h("p", { class: "hint" }, mode === "out" ? "이 아이가 나온 사진은 영상에 안 들어가고, 엔딩 이름에서도 빠져요." :
-          "이 아이 얼굴을 모자이크로 가리고 엔딩 이름에서 빼요. 얼굴을 못 찾은 사진은 안 가려질 수 있으니 미리보기로 확인해 주세요.") : null),
       !mode ? h("button", { class: "btn soft", style: { width: "100%", marginBottom: "14px" }, onclick: async (e) => {
         e.target.disabled = true;
         try { const r = await api("/api/kid_boost", { name }); stale("plan", "groups"); S.dirty = true;
@@ -1226,9 +1357,13 @@ function noticeBar() {
   if (UPN && UPN.newer && UPN.latest !== st.version)
     return h("button", { class: "tipcard", onclick: () => sysSheet() }, h("span", { class: "ic" }, svg(ICON.sparkle)),
       h("div", { class: "grow" }, h("b", {}, `새 버전 v${UPN.latest}이 있어요`), h("small", {}, "눌러서 업데이트 (1분이면 끝나요)")), h("span", { class: "badge acc" }, "업데이트"));
+  const ax = st.aux;
+  if (ax && !ax.done && ax.kind === "ai_install")
+    return h("button", { class: "tipcard soft", onclick: () => sysSheet() }, h("span", { class: "ic" }, svg(ICON.sparkle)),
+      h("div", { class: "grow" }, h("b", {}, `AI 기능 준비 중 · ${jobPct(ax)}%`), h("small", {}, "처음 한 번만 받아요. 그동안 다른 일을 해도 돼요")), h("span", { class: "badge acc" }, "AI"));
   if (st.gpu_hint && !LS.get("gpuhint_off"))
     return h("div", { class: "tipcard" }, h("span", { class: "ic" }, svg(ICON.sparkle)),
-      h("div", { class: "grow", onclick: () => sysSheet() }, h("b", {}, "그래픽카드가 있어요 · AI 기능 켜기"), h("small", {}, "버튼 한 번이면 알아서 설치하고, 다음부터 저절로 써요")),
+      h("div", { class: "grow", onclick: () => sysSheet() }, h("b", {}, "AI 기능 설치가 덜 됐어요"), h("small", {}, "눌러서 다시 설치하거나 점검해요")),
       h("button", { class: "icon-btn", "aria-label": "닫기", onclick: (e) => { e.stopPropagation(); LS.set("gpuhint_off", 1); rerender(); } }, svg(ICON.close)));
   return null;
 }
@@ -1487,6 +1622,7 @@ async function viewMusic(n) {
     const fs = [...e.target.files]; e.target.value = "";
     for (const f of fs) { try { toast(`'${f.name}' 올리는 중`); await api("/api/songs/upload", undefined, { headers: { "X-Name": encodeURIComponent(f.name) }, body: f }); } catch (er) { fail(er); } }
     stale("songs", "plan"); refresh(); render(); } });
+  const chosenAt = nodes.length;
   nodes.push(h("div", { class: "card" }, h("h3", { style: { marginBottom: "10px" } }, "노래 넣기"),
     h("div", { class: "row" }, url, paste, h("button", { class: "btn pri", onclick: yt, disabled: !!(a && !a.done && a.kind === "update") }, "받기")),
     h("div", { class: "row wrap", style: { marginTop: "10px" } }, h("label", { class: "btn sm gray filebtn" }, "폰에 있는 노래 파일", fileIn),
@@ -1495,11 +1631,15 @@ async function viewMusic(n) {
   const R = data("recommend");
   need("recommend").then(() => { if (!R && S.tab === "music") { S.keepScroll = true; rerender(); } }).catch(() => {});
   if (R) nodes.push(recommendCard(R, L));
-  nodes.push(h("div", { class: "sec-title" }, h("h2", {}, "영상에 들어갈 노래"), h("span", {}, ch.length ? `${ch.length}곡 · ${fmt(total)}` : "")));
-  if (!ch.length) nodes.push(h("div", { class: "card empty" }, h("div", { class: "ic" }, svg(ICON.music)), "노래를 4~5곡 넣어주세요.", h("br"), "순서대로 흐르고, 활동이 바뀌는 곳에서 다음 곡으로 넘어가요."));
+  const cn = [];   // 영상에 들어갈 노래 → 맨 위에
+  cn.push(h("div", { class: "sec-title", style: { marginTop: "6px" } }, h("h2", {}, "영상에 들어갈 노래"), h("span", {}, ch.length ? `${ch.length}곡 · ${fmt(total)}` : "")));
+  const libN = L.library.length;
+  if (!ch.length) cn.push(h("div", { class: "card empty" }, h("div", { class: "ic" }, svg(ICON.music)),
+    libN ? h("span", {}, h("b", {}, "안 골라도 괜찮아요."), h("br"), `영상을 만들 때 보관함 ${libN}곡 중 어울리는 3곡을 알아서 넣어요.`, h("br"), "직접 고르려면 아래에서 받거나 '+ 넣기'를 눌러요.")
+      : h("span", {}, "노래를 4~5곡 받아주세요.", h("br"), "순서대로 흐르고, 활동이 바뀌는 곳에서 다음 곡으로 넘어가요.")));
   else {
     const moods = ch.map((s, i) => (trk(i) && trk(i).mood) || s.mood || "");
-    nodes.push(h("div", { class: "card" },
+    cn.push(h("div", { class: "card" },
       P && !P.empty && P.tracks.length ? h("div", { class: "timeline" }, P.tracks.map((t, i) => h("div", { style: { flex: `${t.t1 - t.t0}` } }, i + 1))) : null,
       P && !P.empty ? h("div", { class: "small muted", style: { marginBottom: "4px" } }, `영상 ${fmt(P.total)} · 노래 합계 ${fmt(total)}`, total > P.total + 3 ? ` · 끝부분을 ${fmtL(total - P.total)} 줄여서 맞춰요` : "") : null,
       ch.map((s, i) => { const t = trk(i); return h("div", { class: "song" }, h("span", { class: "n" }, i + 1),
@@ -1511,6 +1651,8 @@ async function viewMusic(n) {
         h("button", { class: "icon-btn", "aria-label": "빼기", onclick: () => moveSong(i, 0) }, svg(ICON.close))); }),
       ch.length >= 3 && P && !P.empty && P.tracks.length === ch.length ? h("button", { class: "btn sm gray", style: { marginTop: "10px", width: "100%" }, onclick: () => suggestOrder(P) }, "분위기 흐름에 맞게 순서 추천") : null));
   }
+  nodes.splice(chosenAt, 0, ...cn);
+  if (!(a && !a.done)) nodes.splice(chosenAt + cn.length, 0, h("div", { class: "sec-title" }, h("h2", {}, "노래 찾기 · 받기"), h("span", {}, "유튜브 · 파일 · 추천")));
   const rest = L.library.filter((x) => !x.used);
   if (rest.length) {
     nodes.push(h("div", { class: "sec-title" }, h("h2", {}, "노래 보관함"), h("span", {}, "지난번에 받은 노래")),
@@ -1758,24 +1900,30 @@ async function viewMake(n) {
 }
 function checklist(P) {
   const G = data("groups"), C = data("clusters"), L = data("songs"), st = S.st.style;
-  const rows = [];
-  const row = (state, title, sub, fn) => rows.push(h("div", { class: "ck " + state, onclick: fn }, h("span", { class: "ci" }, state === "ok" ? "✓" : state === "warn" ? "!" : "·"),
-    h("div", { class: "ct" }, h("b", {}, title), sub ? h("small", {}, sub) : null), svg(ICON.chev)));
-  if (G) { const un = G.groups.filter((g) => !g.name).length; row(un ? "warn" : "ok", un ? `이름 없는 활동 ${un}개` : "활동 이름 모두 붙임", un ? "이름이 없으면 장면 제목에 날짜가 나와요" : null, () => go("photos")); }
+  const need = [], opt = [], ok = [];
+  const row = (state, title, sub, fn) => h("div", { class: "ck " + state, onclick: fn }, h("span", { class: "ci" }, state === "ok" ? "✓" : state === "need" ? "!" : state === "warn" ? "!" : "·"),
+    h("div", { class: "ct" }, h("b", {}, title), sub ? h("small", {}, sub) : null), svg(ICON.chev));
+  const add = (lvl, title, sub, fn) => (lvl === "need" ? need : lvl === "opt" ? opt : ok).push({ lvl, title, sub, fn });
+  // 꼭 할 것: 반 이름 (제목·인사에 들어감)
+  add(st.class_name ? "ok" : "need", st.class_name ? `반 이름 ${st.class_name}` : "반 이름 넣기", st.class_name ? null : "제목과 마무리 인사에 들어가요 · 꾸미기 → 글자", () => { S.makeSeg = "style"; render(); });
+  if (G) { const un = G.groups.filter((g) => !g.name).length; add(un ? "opt" : "ok", un ? `이름 없는 활동 ${un}개` : "활동 이름", un ? "없으면 장면 제목에 날짜가 나와요" : null, () => go("photos")); }
   if (C) {
     const miss = (C.roster || []).filter((r) => !C.kids[r]);
-    const low = P && P.stats ? P.stats.filter((s) => s.low) : [];
+    const low = P && P.stats ? P.stats.filter((x) => x.low) : [];
     const nk = Object.keys(C.kids).length;
-    row(!nk || miss.length ? "warn" : "ok", !nk ? "아이 이름이 없어요" : miss.length ? `명단에서 못 찾은 아이 ${miss.length}명` : `아이 ${nk}명 이름 붙임`,
-      !nk ? "이름을 붙이면 엔딩에 '우리 반 친구들'이 나와요" : miss.length ? miss.slice(0, 6).join(", ") : null, () => go("kids"));
-    if (low.length) row("warn", `적게 나오는 아이 ${low.length}명`, low.map((s) => s.name).slice(0, 6).join(", "), () => go("kids"));
+    add(!nk || miss.length ? "opt" : "ok", !nk ? "아이 이름 붙이기" : miss.length ? `명단에서 못 찾은 아이 ${miss.length}명` : `아이 ${nk}명`,
+      !nk ? "붙이면 엔딩에 '우리 반 친구들'이 나와요" : miss.length ? miss.slice(0, 6).join(", ") : null, () => go("kids"));
+    if (low.length) add("opt", `적게 나오는 아이 ${low.length}명`, low.map((x) => x.name).slice(0, 6).join(", "), () => go("kids"));
   }
-  if (P && !P.empty && P.privacy && Object.keys(P.privacy).length) row("info", `초상권 설정 ${Object.keys(P.privacy).length}명`, Object.entries(P.privacy).map(([k, v]) => `${k}(${v === "out" ? "사진 빼기" : "얼굴 가리기"})`).join(", "), () => go("kids"));
-  if (L) row(L.chosen.length ? (P && P.warnings.some((w) => w.includes("노래") || w.includes("짧아요")) ? "warn" : "ok") : "warn", L.chosen.length ? `노래 ${L.chosen.length}곡` : "노래가 없어요",
-    P && P.warnings.length ? P.warnings[0] : null, () => go("music"));
-  row(st.class_name ? "ok" : "warn", st.class_name ? `반 이름: ${st.class_name}` : "반 이름이 비어 있어요", st.class_name ? "오프닝·인사에 들어가요" : "꾸미기 → 글자에서 넣어주세요", () => { S.makeSeg = "style"; render(); });
-  row("info", "자막·인사 오타 확인", "꾸미기에서 오프닝·마무리 화면을 미리 볼 수 있어요", () => { S.makeSeg = "style"; S.which = "message"; render(); });
-  return h("div", { class: "card", id: "checkl" }, h("div", { class: "card-h" }, h("h3", {}, "보내기 전 확인"), h("span", { class: "small muted" }, "눌러서 바로 가기")), rows);
+  if (L) {
+    if (!L.chosen.length) add(L.library.length ? "ok" : "opt", L.library.length ? "노래는 자동으로 3곡" : "노래 받기", L.library.length ? null : "노래가 없으면 소리 없이 만들어져요", () => go("music"));
+    else { const w = P && P.warnings.find((x) => x.includes("노래") || x.includes("짧아요")); add(w ? "opt" : "ok", `노래 ${L.chosen.length}곡`, w || null, () => go("music")); }
+  }
+  add("opt", "자막·인사 오타 확인", "꾸미기에서 오프닝·마무리 화면을 미리 봐요", () => { S.makeSeg = "style"; S.which = "message"; render(); });
+  const sec = (t, list) => list.length ? [h("div", { class: "cksec" }, t), ...list.map((x) => row(x.lvl === "need" ? "need" : x.lvl === "opt" ? "warn" : "ok", x.title, x.sub, x.fn))] : [];
+  return h("div", { class: "card", id: "checkl" }, h("div", { class: "card-h" }, h("h3", {}, "보내기 전 확인"), h("span", { class: "small muted" }, need.length ? `꼭 할 것 ${need.length}개` : "바로 만들 수 있어요")),
+    ...sec("꼭 할 것", need), ...sec("하면 더 좋아요 · 안 해도 만들어져요", opt),
+    ok.length ? h("div", { class: "okline" }, ok.map((x) => h("span", { class: "okchip", onclick: x.fn }, "✓ " + x.title))) : null);
 }
 const pickOn = (e) => { const b = e.currentTarget; [...b.parentNode.children].forEach((x) => x.classList.toggle("on", x === b)); };
 function viewStyle(n, head, seg, P, M) {
@@ -1936,7 +2084,7 @@ async function pollOnce() {
       const kind = seen[slot]; seen[slot] = null;
       if (j.error) fail(new Error(j.error));
       else if (j.stopped) toast("중지했어요");
-      else if (kind === "analyze") { const an = (j.result || {}).auto_names || []; toast(an.length ? `분석이 끝났어요. 지난번 얼굴로 아이 ${an.length}명 이름을 채웠어요` : "분석이 끝났어요. 활동 이름을 붙여보세요", { ms: 4000 }); staleAll(); prefetch(); }
+      else if (kind === "analyze") { const an = (j.result || {}).auto_names || []; toast(an.length ? `분석이 끝났어요. 지난번 얼굴로 아이 ${an.length}명 이름을 채웠어요` : S.st && LS.get("pstep:" + S.st.folder, "") === "up" ? "분석이 끝났어요. 다 올렸으면 '활동별 사진 확인하기'를 눌러요" : "분석이 끝났어요. 활동 이름을 붙여보세요", { ms: 4000 }); staleAll(); prefetch(); }
       else if (kind === "ai_names") { toast(j.error ? easyErr(j.error) : "AI 추천 이름을 찾았어요. 활동을 눌러 보세요", { ms: 4000 }); stale("groups", "plan"); }
       else if (kind === "import") { const x = j.result || {}; toast(x.got ? `${x.got}장 가져왔어요` + (x.outside ? ` · 기간 밖 ${x.outside}장은 두고 왔어요` : "") + (x.old ? ` · 이미 가져온 ${x.old}장 건너뜀` : "") : x.old ? "새로 가져올 사진이 없어요 (이미 다 가져왔어요)" : x.total ? `기간에 맞는 사진이 없어요 (${x.total}장 확인)` : "이 폴더에 사진이 없어요", { ms: 5000 }); staleAll(); }
       else if (kind === "move") { toast(`프로젝트 ${(j.result || {}).moved || 0}개를 옮겼어요`); staleAll(); }
@@ -1977,14 +2125,22 @@ const Tour = (() => {
     photos0: { need: ".filebtn", when: () => !document.querySelector(".group"), steps: [
       { sel: ".filebtn", tap: true, t: "1. 사진 올리기", d: "갤러리에서 사진을 한꺼번에 골라요. PC가 바로 정리해요." },
     ] },
+    photosUp: { need: ".upnext", steps: [
+      { sel: ".readycard", t: "사진이 준비됐어요", d: "더 올릴 사진이 있으면 계속 올려도 돼요. 이미 올린 사진은 건너뛰어요." },
+      { sel: ".upnext", tap: true, t: "다 올렸으면 다음으로", d: "활동별로 묶은 사진을 보러 가요." },
+    ] },
     photos: { need: ".group", steps: [
       { sel: ".group", tap: true, t: "활동별로 자동 정리", d: "비슷한 사진끼리 묶었어요. 눌러서 '허수아비'처럼 이름을 붙여주세요." },
-      { sel: ".tipcard", t: "정리 제안", d: "비슷한 사진 중 잘 나온 한 장만 남기고, 흐린 사진은 빼요." },
+      { sel: ".todo", t: "할 일", d: "비슷한 사진 중 잘 나온 한 장만 남기기, 기간 밖 사진 넣기 같은 걸 여기서 해요." },
       { sel: ".next", tap: true, t: "다 됐으면 다음 단계로", d: "이름은 나중에 붙여도 돼요." },
     ] },
-    kids: { need: ".fcard", steps: [
-      { sel: ".fcard", tap: true, t: "2. 아이 이름 붙이기", d: "같은 얼굴끼리 모았어요. 이름을 붙이면 모두 고르게 나와요." },
-      { sel: ".fair", t: "골고루 나오는지 확인", d: "적게 나오는 아이를 알려줘요." },
+    kids0: { need: ".rostercard", steps: [
+      { sel: ".rostercard", t: "2. 반 명단 넣기", d: "이름을 붙여넣어 두면, 얼굴마다 이름을 눌러서 고를 수 있어요." },
+      { sel: ".substeps", t: "세 걸음이면 끝", d: "명단 → 얼굴에 이름 → 골고루 확인 순서로 가요." },
+    ] },
+    kids: { need: ".fc3", steps: [
+      { sel: ".fc3", tap: true, t: "얼굴을 눌러 이름 고르기", d: "같은 얼굴끼리 모았어요. 누르고 명단에서 이름을 고르면 다음 얼굴로 넘어가요." },
+      { sel: ".metabar .btn", tap: true, t: "차례로 붙이기", d: "이름 없는 얼굴을 하나씩 차례로 보여줘요." },
     ] },
     story: { need: ".bigtime", steps: [
       { sel: () => document.querySelector(".bigtime") && document.querySelector(".bigtime").closest(".card"), t: "3. 영상 구성", d: "사진을 전부 넣어 순서를 짰어요. 길이는 사진 수에 맞춰요." },
@@ -2025,7 +2181,7 @@ const Tour = (() => {
   function check() {
     if (cur || !S.st) return;
     if (!$("#sheetWrap").classList.contains("hidden") || S.up) return;
-    const order = ["welcome", S.tab === "photos" ? (document.querySelector(".group") ? "photos" : "photos0") : S.tab === "make" ? (S.makeSeg === "style" ? "style" : "make") : S.tab];
+    const order = ["welcome", S.tab === "photos" ? (document.querySelector(".group") ? "photos" : document.querySelector(".upnext") ? "photosUp" : "photos0") : S.tab === "make" ? (S.makeSeg === "style" ? "style" : "make") : S.tab === "kids" ? (document.querySelector(".rostercard") ? "kids0" : "kids") : S.tab];
     for (const k of order) {
       const T = TOURS[k];
       if (!T || done(k)) continue;

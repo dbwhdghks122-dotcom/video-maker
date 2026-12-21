@@ -10,8 +10,11 @@ DATA = core.DATA_DIR
 DEFAULT_PROJ = os.path.join(DATA, "프로젝트")
 PROJ_DIR = DEFAULT_PROJ          # 새 프로젝트를 만드는 곳 (설정 '저장 위치'로 바꿀 수 있음)
 GLOBAL_P = os.path.join(DATA, "settings.json")
-VERSION = "4.6"
+VERSION = "4.7"
 DEFAULT_REPO = "dbwhdghks122-dotcom/video-maker"
+
+
+_g_lock = threading.Lock()
 
 
 class State:
@@ -75,9 +78,11 @@ class State:
 
     def save_global(self):
         os.makedirs(DATA, exist_ok=True)
-        tmp = GLOBAL_P + ".tmp"
-        json.dump(self.g, open(tmp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-        os.replace(tmp, GLOBAL_P)
+        with _g_lock:                      # 여러 일이 동시에 저장해도 꼬이지 않게
+            tmp = f"{GLOBAL_P}.{threading.get_ident()}.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.g, f, ensure_ascii=False, indent=1)
+            os.replace(tmp, GLOBAL_P)
 
     @property
     def token(self):
@@ -218,7 +223,7 @@ def job_view(slot="main"):
     j = S.jobs.get(slot)
     if not j:
         return None
-    v = {k: j.get(k) for k in ("kind", "label", "done", "progress", "total", "msg", "error", "result", "slot", "log")}
+    v = {k: j.get(k) for k in ("kind", "label", "done", "progress", "total", "msg", "error", "result", "slot", "log", "auto")}
     v["stopped"] = j.get("stopped", False)
     el = time.time() - j["started"]
     frac = j["progress"] / max(1, j["total"])
@@ -1107,6 +1112,30 @@ def api_ai_sizes(q, b):
     return ai.plan_sizes(b.get("scene_size", "g"))
 
 
+def auto_ai_install():
+    """AI는 기본: NVIDIA 그래픽카드가 있는데 아직 안 깐 부분이 있으면 알아서 설치 (버전마다 한 번만 다시 시도)"""
+    try:
+        if S.g.get("ai_auto") is False or not (shutil.which("nvidia-smi") or os.path.exists(r"C:\Windows\System32\nvidia-smi.exe")):
+            return
+        st = ai._status()
+        miss = [p for p in ai.ALL_PARTS if not ai.ok(p, False) and not st.get("off", {}).get(p)]
+        if not miss:
+            return
+        tried = S.g.get("ai_auto_tried", {})
+        if tried.get(VERSION) and set(miss) <= set(tried.get(VERSION) or []):
+            return                         # 이 버전에서 이미 해봤는데 안 된 것만 남음 → 다음 업데이트 때 다시
+        if busy("aux"):
+            threading.Timer(60, auto_ai_install).start()
+            return
+        tried[VERSION] = miss
+        S.g["ai_auto_tried"] = {VERSION: miss}
+        S.save_global()
+        api_ai_install({}, {"parts": miss, "auto": True})
+        S.jobs["aux"]["auto"] = True
+    except Exception:
+        print(traceback.format_exc())
+
+
 def api_ai_install(q, b):
     parts = [p for p in (b.get("parts") or ai.ALL_PARTS) if p in ai.ALL_PARTS]
     size = b.get("scene_size", "g") if b.get("scene_size") in ai.SCENE_MODELS else "g"
@@ -1295,7 +1324,7 @@ def api_item(q, b):
     cfgs = S.pr.setdefault("items", {})
     for p in paths:
         c = cfgs.setdefault(p, {})
-        for k in ("single", "off", "caption", "focus", "lay", "card", "sound", "keep"):
+        for k in ("single", "off", "caption", "focus", "lay", "card", "sound", "keep", "bkeep"):
             if k in b:
                 v = b[k]
                 if k == "focus" and v is not None:
@@ -1933,10 +1962,14 @@ def api_cleanup(q, b):
     def quality(it):
         big = max([f["box"][2] * f["box"][3] for f in faces.get(it["id"], [])] or [0])
         return it["sharp"] / max(1.0, med) + big * 20
-    out = []
+    out, maybe = [], []
     for it in its:
+        if icfg.get(it["path"], {}).get("bkeep"):
+            continue
         if it["sharp"] < max(20.0, med * 0.3):
             out.append({"path": it["path"], "thumb": work_url("thumbs", it["uid"] + ".jpg"), "reason": "흐려요"})
+        elif it["sharp"] < med * 0.45:     # 조금 흐림: 넣을지 선생님이 정하게
+            maybe.append({"path": it["path"], "thumb": work_url("thumbs", it["uid"] + ".jpg"), "mid": work_url("mid", it["uid"] + ".jpg"), "reason": "조금 흐려요"})
     # 비슷한 사진 묶음: 점수가 가장 높은 한 장을 남기고 나머지는 뺄 후보 (그 사진에만 나온 아이가 있으면 남김)
     blurred = {o["path"] for o in out}
     _ensure_expr([it for g in core.burst_groups(S.data, S.scene) for it in g])
@@ -1949,7 +1982,7 @@ def api_cleanup(q, b):
     bursts = []
     for g in core.burst_groups(S.data, S.scene):
         g = [it for it in g if it["id"] in on and it["path"] not in blurred]
-        if len(g) < 2:
+        if len(g) < 2 or all(icfg.get(it["path"], {}).get("bkeep") for it in g):
             continue
         g.sort(key=lambda it: -sc.get(it["id"], {}).get("score", 0))
         keep = g[0]
@@ -1964,9 +1997,14 @@ def api_cleanup(q, b):
                          "mid": work_url("mid", it["uid"] + ".jpg"),
                          "score": sc.get(it["id"], {}).get("score", 0), "why": sc.get(it["id"], {}).get("why", []),
                          "keep": not drop, "best": j == 0, "only": bool(j > 0 and only)})
-        if any(not r["keep"] for r in rows):
-            bursts.append({"id": keep["path"], "items": rows})
-    return {"items": out, "bursts": bursts}
+        s0 = sc.get(g[0]["id"], {}).get("score", 0)
+        s1 = sc.get(g[1]["id"], {}).get("score", 0)
+        unsure = s0 - s1 < 0.06          # 1등과 2등 차이가 작으면 선생님에게 물어봄
+        if any(not r["keep"] for r in rows) or unsure:
+            bursts.append({"id": keep["path"], "items": rows, "unsure": unsure, "gap": round(s0 - s1, 3)})
+    mp = {o["path"] for b in bursts for o in b["items"]}
+    maybe = [m for m in maybe if m["path"] not in mp]
+    return {"items": out, "bursts": bursts, "maybe": maybe}
 
 
 # ---------------------------------------------------------------- 적게 나오는 아이 → 잘 나온 사진 크게
@@ -2229,6 +2267,7 @@ def serve(port=8765, host="0.0.0.0"):
             httpd = Server((host, p), H)
             httpd.daemon_threads = True
             S.port = httpd.server_address[1]
+            threading.Timer(25, auto_ai_install).start()     # AI는 기본으로 (그래픽카드가 있으면 알아서 설치)
             return httpd
         except OSError as e:
             last = e

@@ -32,7 +32,7 @@ def kid_index(data, pr):
     out = {}
     for f in data["faces"]:
         n = names.get(f["cluster"])
-        if n and f["uid"] not in ex and f.get("t") is None:
+        if n and n != core.ADULT and f["uid"] not in ex and f.get("t") is None:
             cur = out.setdefault(f["item"], {})
             if n not in cur or f["box"][2] * f["box"][3] > cur[n]["box"][2] * cur[n]["box"][3]:
                 cur[n] = f
