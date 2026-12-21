@@ -652,6 +652,7 @@ async function viewPhotos(n) {
     nodes.push(h("p", { class: "sec-hint" }, named < groups.length ? `이름 붙인 활동 ${named}/${groups.length} · 이름을 붙이면 영상에 장면 제목으로 나와요` : "모든 활동에 이름을 붙였어요 · 눌러서 사진 고르기"));
     groups.forEach((g) => nodes.push(groupCard(g)));
   }
+  nodes.push(h("button", { class: "btn ghost sm", style: { width: "100%", marginTop: "6px" }, onclick: exportSheet }, svg(ICON.folder), "고른 사진을 활동별 폴더로 내보내기 (키즈노트 앨범용)"));
   nodes.push(nextBtn("photos"));
   setView(n, ...nodes);
 }
@@ -803,6 +804,14 @@ async function analyze() {
   try { const r = await api("/api/analyze", {}); if (r.queued) toast("지금 하는 일이 끝나면 바로 분석할게요"); await refresh(); render(); poll(); } catch (e) { fail(e); }
 }
 
+/* 고른 사진을 활동별 폴더로 */
+function exportSheet() {
+  const run = async (path) => { try { const r = await api("/api/export", { path }); toast("활동별 폴더로 내보내는 중이에요"); poll(); closeSheet(); } catch (e) { fail(e); } };
+  openSheet("활동별 폴더로 내보내기", h("div", {},
+    h("p", { class: "desc" }, "영상에 넣기로 한 사진(뺀 사진·기간 밖 사진 제외)만 '12.03_고구마캐기'처럼 활동별 폴더에 담아요. 원본은 그대로예요. 키즈노트 앨범에 올릴 때 좋아요."),
+    h("button", { class: "btn pri big", style: { width: "100%" }, onclick: () => run("") }, "완성 영상 폴더 안에 만들기"),
+    h("button", { class: "btn soft", style: { width: "100%", marginTop: "8px" }, onclick: () => folderSheet({ title: "내보낼 곳", mkdir: true, pickLabel: "여기에 내보내기", onPick: (p) => run(p) }) }, "다른 폴더 고르기")));
+}
 /* 날짜별 보기 + 사진 없는 평일 */
 function dateView(groups, range) {
   const all = groups.flatMap((g) => g.items.map((it) => ({ ...it, gid: g.id, gname: g.name, gnamed: !!g.name })));
@@ -1086,7 +1095,8 @@ function pickFlow(queue) {
           x.why && x.why.length ? h("span", { class: "why" }, x.why[0]) : null, h("span", { class: "ck2" }, sel.has(x.path) ? "✓" : "")))),
         h("div", { class: "pickact" },
           h("button", { class: "btn ghost", onclick: async () => { try { await send(b.items.map((x) => x.path), { bkeep: true }); next(); } catch (e) { fail(e); } } }, "다 넣기"),
-          h("button", { class: "btn pri grow big", onclick: async () => { try { await send(b.items.filter((x) => !sel.has(x.path)).map((x) => x.path), { off: true }); await send([...sel], { bkeep: true }); next(); } catch (e) { fail(e); } } },
+          h("button", { class: "btn pri grow big", onclick: async () => { try { const others = b.items.filter((x) => !sel.has(x.path)).map((x) => x.path);
+            await send(others, { off: true }); await send([...sel], { bkeep: true }); api("/api/pick_log", { chosen: [...sel], others }).catch(() => {}); next(); } catch (e) { fail(e); } } },
             sel.size > 1 ? `${sel.size}장 넣기 · 다음` : "이걸로 · 다음")),
         h("button", { class: "btn xs ghost", style: { width: "100%", marginTop: "6px" }, onclick: () => { i++; if (i >= queue.length) finish(); else paintSheet(); } }, "나중에 정할게요"));
     }
@@ -1125,7 +1135,7 @@ function cleanupSheet(items, bursts) {
             h("div", { class: "bstrip" }, b.items.map((x) => h("button", { class: "bt" + (k.has(x.path) || sk ? " keep" : " drop"), onclick: () => tapBurst(b, x) },
               h("img", { src: media(x.thumb), loading: "lazy", alt: "" }),
               k.has(x.path) && !sk ? h("span", { class: "star" }, x.best ? "★ 남김" : "남김") : sk ? null : h("span", { class: "dropl" }, "뺌"),
-              x.only && k.has(x.path) ? h("span", { class: "onlyk" }, "이 사진에만 나온 아이") : null))),
+              x.only && k.has(x.path) ? h("span", { class: "onlyk" }, "이 사진에만 나온 아이") : x.diff && k.has(x.path) ? h("span", { class: "onlyk" }, "표정이 달라요") : null))),
             h("div", { class: "bfoot" }, h("small", {}, sk ? "이 묶음은 그대로 둬요" : (best.why && best.why.length ? "남긴 사진: " + best.why.join(" · ") : "")),
               h("button", { class: "chip" + (sk ? " on" : ""), onclick: () => { sk ? skip.delete(b.id) : skip.add(b.id); paintSheet(); } }, sk ? "추천대로" : "그대로 두기")));
         })) : null,
@@ -1136,6 +1146,8 @@ function cleanupSheet(items, bursts) {
           x.pair ? h("img", { class: "pair", src: media(x.pair), alt: "" }) : null, h("span", { class: "check" }, sel.has(x.path) ? "✓" : ""))))) : null,
       h("div", { class: "sheet-cta" }, h("button", { class: "btn pri big", disabled: !n, onclick: async () => {
         const paths = drops();
+        bursts.forEach((b) => { if (skip.has(b.id)) return; const k = keep.get(b.id); const def = new Set(b.items.filter((x) => x.keep).map((x) => x.path));
+          if ([...k].some((p) => !def.has(p)) || [...def].some((p) => !k.has(p))) api("/api/pick_log", { chosen: [...k], others: b.items.filter((x) => !k.has(x.path)).map((x) => x.path) }).catch(() => {}); });
         try { await api("/api/item", { paths, off: true }); paths.forEach((p) => applyLocal(p, { off: true })); stale("groups", "plan", "cleanup"); S.dirty = true; closeSheet();
           toast(`${paths.length}장 뺐어요`, { undo: async () => { try { await api("/api/item", { paths, off: null }); paths.forEach((p) => applyLocal(p, { off: null })); stale("groups", "plan", "cleanup"); refreshView(); toast("되돌렸어요"); } catch (e) { fail(e); } } });
         } catch (e) { fail(e); } } }, n ? `추천대로 정리하기 · ${n}장 빼기` : "뺄 사진이 없어요")));
@@ -1207,6 +1219,8 @@ async function viewKids(n) {
           x.low ? h("span", { class: "badge warn" }, "적게 나와요") : h("span", {}, `${x.single} / ${x.photos}장`), svg(ICON.chev)))),
         stats.some((x) => x.low) ? h("p", { class: "hint", style: { padding: "0 4px 6px" } }, "적게 나오는 아이를 누르고 '잘 나온 사진 크게'를 누르면 더 나와요.") : null));
   } else nodes.push(h("div", { class: "card" }, h("p", { class: "desc", style: { margin: 0 } }, "얼굴에 이름을 붙이면 아이별로 몇 장 나오는지 보여줘요.")));
+  if (stats.length) nodes.push(h("button", { class: "tipcard soft", style: { marginTop: "12px" }, onclick: kidVideoSheet }, h("span", { class: "ic" }, svg(ICON.make)),
+    h("div", { class: "grow" }, h("b", {}, "아이별 짧은 영상 만들기"), h("small", {}, "그 아이가 나온 사진만으로 1분 안팎 · 부모님께 따로 보낼 때")), h("span", { class: "badge acc" }, "새로")));
   nodes.push(nextBtn("kids"));
   setView(n, ...nodes);
 }
@@ -1224,6 +1238,19 @@ function faceCard(c, cnt) {
     h("span", { class: "nm" + (c.name ? "" : " none") }, c.name || "이름 고르기"));
 }
 /* 얼굴 하나에 이름 고르기 → 고르면 다음 이름 없는 얼굴로 */
+async function kidVideoSheet() {
+  let K;
+  try { K = await api("/api/kid_list", {}); } catch (e) { return fail(e); }
+  const sel = new Set(K.kids.filter((k) => k.photos >= 5 && !k.made).map((k) => k.name));
+  const body = () => h("div", {},
+    h("p", { class: "desc" }, "아이마다 그 아이가 나온 사진만 모아 짧은 영상을 만들어요. 제목은 '하늘이의 가을 이야기'처럼 나오고, 노래·꾸미기는 반 영상과 같아요. 사진 5장 이상인 아이만 돼요."),
+    h("div", { class: "kvlist" }, K.kids.map((k) => h("button", { class: "kv" + (sel.has(k.name) ? " on" : ""), disabled: k.photos < 5, onclick: () => { sel.has(k.name) ? sel.delete(k.name) : sel.add(k.name); paintSheet(); } },
+      h("span", { class: "ck2" }, sel.has(k.name) ? "✓" : ""), h("div", { class: "grow" }, h("b", {}, k.name), h("small", {}, `${k.photos}장` + (k.made ? " · 만든 적 있음" : "") + (k.photos < 5 ? " · 사진 부족" : "")))))),
+    h("div", { class: "sheet-cta" }, h("button", { class: "btn pri big", disabled: !sel.size, onclick: async () => {
+      try { await api("/api/kid_videos", { names: [...sel] }); toast(`${sel.size}명 영상을 만드는 중이에요. 다 되면 알려드릴게요`); closeSheet(); poll(); } catch (e) { fail(e); } } },
+      sel.size ? `${sel.size}명 영상 만들기 (약 ${Math.max(1, Math.round(sel.size * 1.5))}분)` : "아이를 골라주세요")));
+  openSheet("아이별 짧은 영상", body);
+}
 async function namePicker(c, cnt) {
   let faces = [];
   try { faces = (await api("/api/cluster_faces?c=" + c.cluster)).faces.filter((f) => !f.off).slice(0, 8); } catch (e) {}
@@ -1494,7 +1521,7 @@ async function yearSheet() {
 function doneBar(r) {
   const old = $("#doneBar"); if (old) old.remove();
   const bar = h("div", { class: "donebar", id: "doneBar" },
-    h("div", { class: "grow" }, h("b", {}, "영상이 완성됐어요!"), h("small", {}, `${fmtL(r.seconds)} · ${r.mb}MB · 폰에 저장해서 카톡으로 보내세요`)),
+    h("div", { class: "grow" }, h("b", {}, "영상이 완성됐어요!"), h("small", {}, r.parts && r.parts.length ? `${fmtL(r.seconds)} · 카톡 한도(300MB)를 넘어서 ${r.parts.length}부로 나눴어요` : `${fmtL(r.seconds)} · ${r.mb}MB · 폰에 저장해서 카톡으로 보내세요`)),
     h("button", { onclick: () => { bar.remove(); S.makeSeg = "make"; LS.set("mseg", "make"); go("make"); } }, "보러 가기"),
     h("button", { class: "x", "aria-label": "닫기", onclick: () => bar.remove() }, "✕"));
   document.body.append(bar);
@@ -1871,7 +1898,7 @@ async function viewMake(n) {
   if (S.makeSeg === "style") return viewStyle(n, head, seg, P, M);
   const st = S.st.style;
   const j = S.st.job;
-  const running = j && !j.done && (j.kind === "render" || j.kind === "preview");
+  const running = j && !j.done && (j.kind === "render" || j.kind === "preview" || j.kind === "kidvideo");
   const nodes = [head, seg, checklist(P)];
   nodes.push(h("div", { class: "card" },
     h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "muted small" }, "완성 영상 길이"), h("div", { class: "bigtime", style: { fontSize: "36px" } }, P && !P.empty ? fmt(P.total) : "-")),
@@ -2074,7 +2101,7 @@ async function pollOnce() {
   if (run(r.job)) {
     const j = r.job;
     if (S.tab === "photos" && (j.kind === "analyze" || j.kind === "import") && !S.up) { const c = $("#ancard"); if (c) c.replaceWith(analyzeCard(j)); else if (!editing()) render(); }
-    if (S.tab === "make" && S.makeSeg === "make" && (j.kind === "render" || j.kind === "preview")) { const b = $("#jobbox"); if (b) b.replaceWith(jobBox(j)); else if (!editing()) render(); }
+    if (S.tab === "make" && S.makeSeg === "make" && (j.kind === "render" || j.kind === "preview" || j.kind === "kidvideo")) { const b = $("#jobbox"); if (b) b.replaceWith(jobBox(j)); else if (!editing()) render(); }
   }
   if (run(r.aux) && S.tab === "music") { const c = $("#auxcard"); if (c) c.querySelector(".bar-p i").style.width = jobPct(r.aux) + "%"; else if (!editing()) render(); }
   for (const slot of ["main", "aux"]) {
@@ -2087,6 +2114,8 @@ async function pollOnce() {
       else if (kind === "analyze") { const an = (j.result || {}).auto_names || []; toast(an.length ? `분석이 끝났어요. 지난번 얼굴로 아이 ${an.length}명 이름을 채웠어요` : S.st && LS.get("pstep:" + S.st.folder, "") === "up" ? "분석이 끝났어요. 다 올렸으면 '활동별 사진 확인하기'를 눌러요" : "분석이 끝났어요. 활동 이름을 붙여보세요", { ms: 4000 }); staleAll(); prefetch(); }
       else if (kind === "ai_names") { toast(j.error ? easyErr(j.error) : "AI 추천 이름을 찾았어요. 활동을 눌러 보세요", { ms: 4000 }); stale("groups", "plan"); }
       else if (kind === "import") { const x = j.result || {}; toast(x.got ? `${x.got}장 가져왔어요` + (x.outside ? ` · 기간 밖 ${x.outside}장은 두고 왔어요` : "") + (x.old ? ` · 이미 가져온 ${x.old}장 건너뜀` : "") : x.old ? "새로 가져올 사진이 없어요 (이미 다 가져왔어요)" : x.total ? `기간에 맞는 사진이 없어요 (${x.total}장 확인)` : "이 폴더에 사진이 없어요", { ms: 5000 }); staleAll(); }
+      else if (kind === "export") { const x = j.result || {}; toast(`${x.folders}개 활동 폴더에 ${x.files}장 내보냈어요`, { ms: 4500 }); }
+      else if (kind === "kidvideo") { const x = j.result || {}; toast(`아이별 영상 ${(x.videos || []).length}개 완성! 완성 탭에서 받아요`, { ms: 5000 }); stale("outputs"); }
       else if (kind === "move") { toast(`프로젝트 ${(j.result || {}).moved || 0}개를 옮겼어요`); staleAll(); }
       else if (kind === "youtube") { toast(`'${(j.result || {}).title}' 받았어요`); stale("songs", "plan"); }
       else if (kind === "update") toast(`받기 기능 업데이트 완료 (${(j.result || {}).version || ""})`);

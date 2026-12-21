@@ -10,7 +10,7 @@ DATA = core.DATA_DIR
 DEFAULT_PROJ = os.path.join(DATA, "프로젝트")
 PROJ_DIR = DEFAULT_PROJ          # 새 프로젝트를 만드는 곳 (설정 '저장 위치'로 바꿀 수 있음)
 GLOBAL_P = os.path.join(DATA, "settings.json")
-VERSION = "4.7"
+VERSION = "4.8"
 DEFAULT_REPO = "dbwhdghks122-dotcom/video-maker"
 
 
@@ -1746,17 +1746,161 @@ def api_render(q, b):
         r["download"] = media_url(out, dl=True)
         r["name"] = os.path.basename(out)
         r["preview"] = preview
+        if not preview and q == "kakao" and r.get("mb") and r["mb"] > KAKAO_MB:
+            try:
+                j["msg"] = "카톡용으로 나누는 중"
+                r["parts"] = split_for_kakao(out, P, r["mb"])
+            except Exception as e:
+                print("나누기 실패:", e)
         j["result"] = r
     run_job("preview" if preview else "render", job, "미리보기" if preview else "영상 만들기")
     return {"ok": True, "auto_songs": auto_n}
 
 
+# ---------------------------------------------------------------- 긴 영상 나누기 (카톡 300MB)
+KAKAO_MB = 295
+
+
+def split_for_kakao(path, P, mb):
+    """카톡 한 파일 한도(300MB)를 넘으면 활동이 바뀌는 곳에서 1부·2부…로 나눔 (다시 인코딩 없이)"""
+    n = int(mb // KAKAO_MB) + 1
+    total = float(P.get("total") or 0)
+    if n < 2 or total <= 0:
+        return []
+    cuts = sorted({float(s.get("start", 0)) for s in P.get("slides", []) if s.get("kind") == "month" or s.get("first_in_group")})
+    marks = []
+    for k in range(1, n):
+        want = total * k / n
+        marks.append(min(cuts, key=lambda c: abs(c - want)) if cuts else want)
+    marks = [0.0] + sorted(set(m for m in marks if 5 < m < total - 5)) + [total]
+    base, ext = os.path.splitext(path)
+    parts = []
+    for k in range(len(marks) - 1):
+        o = f"{base}_{k + 1}부{ext}"
+        cmd = [core.ffmpeg_exe(), "-y", "-v", "error", "-ss", f"{marks[k]:.2f}", "-i", path, "-t", f"{marks[k + 1] - marks[k]:.2f}", "-c", "copy", "-movflags", "+faststart", o]
+        subprocess.run(cmd, check=True, creationflags=core.NOWIN)
+        parts.append({"name": os.path.basename(o), "url": media_url(o), "download": media_url(o, dl=True), "mb": round(os.path.getsize(o) / 1e6, 1)})
+    return parts
+
+
+# ---------------------------------------------------------------- 활동별 폴더로 내보내기 (고른 사진만)
+def api_export(q, b):
+    if not S.data:
+        raise RuntimeError("사진을 먼저 분석해 주세요")
+    dest = (b.get("path") or "").strip() or os.path.join(S.out_dir(), "활동별 사진")
+    G = groups.build(S.data, S.scene, S.pr)
+
+    def job(j):
+        j["total"] = max(1, sum(len(g["active"]) for g in G))
+        k = n = linked = 0
+        made = []
+        for g in G:
+            d0 = datetime.datetime.fromisoformat(g["start"])
+            name = songs.safe(g["name"] or g.get("label") or g.get("auto_name") or "활동").strip()
+            d = os.path.join(dest, f"{d0.month:02d}.{d0.day:02d}_{name}")
+            os.makedirs(d, exist_ok=True)
+            made.append(d)
+            for it in sorted(g["active"], key=lambda x: x["date"]):
+                if S.cancel_flags["main"]:
+                    raise InterruptedError()
+                src = os.path.join(S.folder, it["path"])
+                o = os.path.join(d, os.path.basename(src))
+                k += 1
+                j["progress"] = k
+                if os.path.exists(o):
+                    continue
+                try:
+                    os.link(src, o)
+                    linked += 1
+                except Exception:
+                    shutil.copy2(src, o)
+                n += 1
+        j["result"] = {"folders": len(made), "files": n, "dest": dest}
+        j["msg"] = f"{len(made)}개 폴더에 {n}장"
+    run_job("export", job, "활동별 폴더로 내보내기")
+    return {"ok": True, "dest": dest}
+
+
+# ---------------------------------------------------------------- 아이별 짧은 영상
+def kid_items(name):
+    names = core.cluster_names(S.data, S.pr)
+    ex = set(S.pr.get("excluded", []))
+    ids = {f["item"] for f in S.data["faces"] if names.get(f["cluster"]) == name and f["uid"] not in ex}
+    return [it for it in S.data["items"] if it["id"] in ids and core.in_range(S.pr, it) and not (S.pr.get("items", {}).get(it["path"]) or {}).get("off")]
+
+
+def api_kid_videos(q, b):
+    if not S.data:
+        raise RuntimeError("사진을 먼저 분석해 주세요")
+    kids = core.children(S.data, S.pr)
+    want = [n for n in (b.get("names") or list(kids)) if n in kids]
+    want = [n for n in want if len(kid_items(n)) >= 5]
+    if not want:
+        raise RuntimeError("사진이 5장 이상 나온 아이가 없어요")
+    if not S.pr.get("songs"):
+        auto_songs()
+    folder, data = S.folder, S.data
+    dest = os.path.join(S.out_dir(), "아이별")
+    os.makedirs(dest, exist_ok=True)
+    base_pr = json.loads(json.dumps(S.pr))
+
+    def job(j):
+        j["total"] = len(want) * 100
+        done = []
+        for k, name in enumerate(want):
+            if S.cancel_flags["main"]:
+                raise InterruptedError()
+            keep = {it["path"] for it in kid_items(name)}
+            pr = json.loads(json.dumps(base_pr))
+            for it in data["items"]:
+                if it["path"] not in keep:
+                    pr.setdefault("items", {}).setdefault(it["path"], {})["off"] = True
+            st = pr["style"]
+            given = name[1:] if len(name) == 3 and re.fullmatch(r"[가-힣]{3}", name) else name   # 김하늘 → 하늘이의
+            call = given + ("이" if re.fullmatch(r"[가-힣]+", given) and core.has_batchim(given) else "")
+            st.update({"title": f"{call}의 {{계절}} 이야기", "auto_len": False, "target": max(40, min(100, len(keep) * 3.2)),
+                       "credits": False, "chapters": True, "then_now": {}})
+            pr["roster"] = [name]
+            P = planner.plan(folder, data, S.scene, pr)
+            if P.get("empty"):
+                continue
+            j["msg"] = f"{name} ({k + 1}/{len(want)})"
+            out = os.path.join(dest, f"{render.safe_name(name)}_{datetime.datetime.now().strftime('%m%d')}.mp4")
+
+            def prog(i, tot, k=k):
+                j["progress"] = k * 100 + int(100 * i / max(1, tot))
+            try:
+                ai.prepare(folder, data, pr, P["slides"], None, lambda: S.cancel_flags["main"])
+            except InterruptedError:
+                raise
+            except Exception as e:
+                print("AI 준비 건너뜀:", e)
+            render.render3(folder, data, pr, P, out, "kakao", False, prog, lambda: S.cancel_flags["main"])
+            done.append({"name": name, "file": os.path.basename(out), "url": media_url(out), "download": media_url(out, dl=True)})
+        j["progress"] = j["total"]
+        j["result"] = {"videos": done, "dir": dest}
+    run_job("kidvideo", job, "아이별 영상 만들기")
+    return {"ok": True, "n": len(want)}
+
+
+def api_kid_list(q, b):
+    if not S.data:
+        return {"kids": []}
+    kids = core.children(S.data, S.pr)
+    d = os.path.join(S.out_dir(), "아이별")
+    have = {f.split("_")[0] for f in os.listdir(d)} if os.path.isdir(d) else set()
+    return {"kids": [{"name": n, "photos": len(kid_items(n)), "made": render.safe_name(n) in have} for n in kids]}
+
+
 def api_outputs(q, b):
     d = S.out_dir()
     out = []
-    for f in sorted(os.listdir(d), reverse=True):
+    files = [(f, os.path.join(d, f)) for f in os.listdir(d)]
+    kd = os.path.join(d, "아이별")
+    if os.path.isdir(kd):
+        files += [("아이별/" + f, os.path.join(kd, f)) for f in os.listdir(kd)]
+    for f, p in sorted(files, key=lambda x: -os.path.getmtime(x[1])):
         if f.lower().endswith(".mp4"):
-            p = os.path.join(d, f)
             out.append({"name": f, "url": media_url(p), "download": media_url(p, dl=True),
                         "mb": round(os.path.getsize(p) / 1e6, 1),
                         "time": datetime.datetime.fromtimestamp(os.path.getmtime(p)).strftime("%m/%d %H:%M")})
@@ -1919,6 +2063,22 @@ def _ensure_expr(items):
                 core.save_analysis(S.folder, S.data)
             except Exception:
                 pass
+    expo_changed = False
+    for it in items:                       # 밝기: 너무 어둡거나 하얗게 날아갔는지 (작은 사진으로 빠르게)
+        if "expo" in it:
+            continue
+        try:
+            import cv2, numpy as np
+            g = cv2.imread(os.path.join(core.work_dir(S.folder), "thumbs", it["uid"] + ".jpg"), cv2.IMREAD_GRAYSCALE)
+            it["expo"] = {"mean": round(float(g.mean()), 1), "hi": round(float((g > 248).mean()), 3), "lo": round(float((g < 12).mean()), 3)} if g is not None else None
+        except Exception:
+            it["expo"] = None
+        expo_changed = True
+    if expo_changed and not ai.ok("faces"):
+        try:
+            core.save_analysis(S.folder, S.data)
+        except Exception:
+            pass
     if not ai.ok("faces"):
         return
     faces = {}
@@ -1926,7 +2086,7 @@ def _ensure_expr(items):
         faces.setdefault(f["item"], []).append(f)
     changed = False
     for it in items:
-        if "expr" in it or not faces.get(it["id"]):
+        if not faces.get(it["id"]) or ("expr" in it and it.get("expr_v") == 2):
             continue
         try:
             img = core.load_image(os.path.join(S.folder, it["path"]), 1600) if hasattr(core, "load_image") else None
@@ -1935,15 +2095,25 @@ def _ensure_expr(items):
                 img = cv2.imread(os.path.join(S.folder, it["path"]))
             fs = sorted(faces[it["id"]], key=lambda f: -f["box"][2] * f["box"][3])[:6]
             it["expr"] = ai.face_expr(img, [f["box"] for f in fs]) if img is not None else []
+            it["expr_v"] = 2
             changed = True
         except Exception as e:
             print("눈·웃음 확인 실패:", e)
             it["expr"] = []
-    if changed:
+    if changed or expo_changed:
         try:
             core.save_analysis(S.folder, S.data)
         except Exception:
             pass
+
+
+def api_pick_log(q, b):
+    """선생님이 애매한 사진 중 고른 것 → 다음부터 그 취향을 조금씩 반영"""
+    byp = {it["path"]: it["id"] for it in S.data["items"]}
+    ch = [byp[p] for p in b.get("chosen", []) if p in byp]
+    ot = [byp[p] for p in b.get("others", []) if p in byp]
+    n = core.learn_pick(S.data, ch, ot) if ch and ot else 0
+    return {"ok": True, "n": n}
 
 
 def api_cleanup(q, b):
@@ -1979,26 +2149,35 @@ def api_cleanup(q, b):
         if f["cluster"] >= 0:
             kid_of.setdefault(f["item"], set()).add(f["cluster"])
     on = {it["id"] for it in its}
+    # 아이 골고루: 전체에서 적게 나온 아이가 있는 사진을 조금 더 높게
+    kc = {}
+    for it in its:
+        for c in kid_of.get(it["id"], ()):
+            kc[c] = kc.get(c, 0) + 1
+    low_cut = sorted(kc.values())[len(kc) // 4] if kc else 0
+    rare = lambda it: any(kc.get(c, 0) <= low_cut for c in kid_of.get(it["id"], ()))
+    rank = lambda it: sc.get(it["id"], {}).get("score", 0) + (0.05 if rare(it) else 0)
+    smile = lambda it: (sc.get(it["id"], {}).get("feats") or {}).get("smile", 0)
     bursts = []
     for g in core.burst_groups(S.data, S.scene):
         g = [it for it in g if it["id"] in on and it["path"] not in blurred]
         if len(g) < 2 or all(icfg.get(it["path"], {}).get("bkeep") for it in g):
             continue
-        g.sort(key=lambda it: -sc.get(it["id"], {}).get("score", 0))
+        g.sort(key=lambda it: -rank(it))
         keep = g[0]
         kept_kids = set(kid_of.get(keep["id"], set()))
         rows = []
         for j, it in enumerate(g):
             only = kid_of.get(it["id"], set()) - kept_kids
-            drop = j > 0 and not only
+            diff = j > 0 and it.get("expr") and keep.get("expr") and abs(smile(it) - smile(keep)) > 0.4 and rank(keep) - rank(it) < 0.15
+            drop = j > 0 and not only and not diff
             if j > 0 and only:
                 kept_kids |= only
             rows.append({"path": it["path"], "thumb": work_url("thumbs", it["uid"] + ".jpg"),
                          "mid": work_url("mid", it["uid"] + ".jpg"),
                          "score": sc.get(it["id"], {}).get("score", 0), "why": sc.get(it["id"], {}).get("why", []),
-                         "keep": not drop, "best": j == 0, "only": bool(j > 0 and only)})
-        s0 = sc.get(g[0]["id"], {}).get("score", 0)
-        s1 = sc.get(g[1]["id"], {}).get("score", 0)
+                         "keep": not drop, "best": j == 0, "only": bool(j > 0 and only), "diff": bool(diff), "rare": rare(it)})
+        s0, s1 = rank(g[0]), rank(g[1])
         unsure = s0 - s1 < 0.06          # 1등과 2등 차이가 작으면 선생님에게 물어봄
         if any(not r["keep"] for r in rows) or unsure:
             bursts.append({"id": keep["path"], "items": rows, "unsure": unsure, "gap": round(s0 - s1, 3)})
@@ -2033,7 +2212,9 @@ def api_kid_boost(q, b):
 
 def api_output_delete(q, b):
     d = S.out_dir()
-    p = os.path.normpath(os.path.join(d, os.path.basename(b.get("name", ""))))
+    nm = b.get("name", "")
+    sub = "아이별" if nm.startswith("아이별/") else ""
+    p = os.path.normpath(os.path.join(d, sub, os.path.basename(nm)))
     if p.startswith(os.path.normpath(d)) and os.path.isfile(p):
         os.remove(p)
     return api_outputs(q, b)
@@ -2044,7 +2225,7 @@ GET = {"/api/state": api_state, "/api/projects": api_projects, "/api/upload_inde
        "/api/plan": api_plan, "/api/songs": api_songs, "/api/meta": api_meta, "/api/outputs": api_outputs,
        "/api/kid_photos": api_kid_photos, "/api/songs/recommend": api_song_recommend, "/api/pics": api_pics,
        "/api/update/info": api_update_info, "/api/ai/info": api_ai_info}
-POST = {"/api/project/range": api_project_range, "/api/fs/list": api_fs_list, "/api/fs/mkdir": api_fs_mkdir,
+POST = {"/api/export": api_export, "/api/kid_videos": api_kid_videos, "/api/kid_list": api_kid_list, "/api/pick_log": api_pick_log, "/api/project/range": api_project_range, "/api/fs/list": api_fs_list, "/api/fs/mkdir": api_fs_mkdir,
         "/api/storage": api_storage, "/api/storage/set": api_storage_set, "/api/storage/move": api_storage_move,
         "/api/import_folder": api_import_folder, "/api/project/tidy": api_project_tidy,
         "/api/project/new": api_project_new, "/api/project/open": api_project_open, "/api/pick": api_pick,

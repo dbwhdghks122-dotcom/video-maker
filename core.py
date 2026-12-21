@@ -803,8 +803,48 @@ def auto_names(folder, data, pr, min_count=2):
 
 
 # ---------------------------------------------------------------- 비슷한 사진 묶음 → 잘 나온 한 장
+FEATS = ["sharp", "face", "size", "many", "cut", "smile", "closed", "front", "hidden", "iqa", "dark", "bright"]
+PICK_STORE = os.path.join(DATA_DIR, "pick_learn.json")
+
+
+def _feats(it, fl, med):
+    """사진 하나의 특징 (0~1쯤). 점수와 '선생님 고르기 배우기'에 같이 씀"""
+    import numpy as np
+    f = dict.fromkeys(FEATS, 0.0)
+    f["sharp"] = min(1.5, it["sharp"] / med) / 1.5
+    if fl:
+        fs = sorted(fl, key=lambda x: -x["box"][2] * x["box"][3])[:6]
+        f["face"] = float(np.mean([min(1.0, x.get("fsharp", 50) / 80) for x in fs]))
+        f["size"] = min(1.0, (fs[0]["box"][2] * fs[0]["box"][3]) / 0.06)
+        f["many"] = min(1.0, len(fl) / 4)
+        f["cut"] = sum(1 for x in fs if x["box"][0] < 0.01 or x["box"][1] < 0.01 or x["box"][0] + x["box"][2] > 0.99 or x["box"][1] + x["box"][3] > 0.99) / len(fs)
+        f["hidden"] = sum(1 for x in fs if x.get("score", 1) < 0.72) / len(fs)       # 손·친구에 가린 얼굴은 찾은 확신이 낮음
+        ex = [e for e in (it.get("expr") or []) if e]
+        if ex:
+            f["closed"] = sum(1 for e in ex if e["blink"] > 0.55) / len(ex)
+            f["smile"] = float(np.mean([e["smile"] for e in ex]))
+            fr = [e["front"] for e in ex if e.get("front") is not None]
+            f["front"] = float(np.mean(fr)) if fr else 0.5
+        else:
+            f["front"] = 0.5
+    e = it.get("expo")
+    if e:
+        f["dark"] = max(0.0, min(1.0, (70 - e["mean"]) / 50)) + min(1.0, e["lo"] * 2)
+        f["bright"] = max(0.0, min(1.0, (e["mean"] - 200) / 40)) + min(1.0, e["hi"] * 3)
+    f["iqa"] = (it["iqa"] - 0.5) if it.get("iqa") is not None else 0.0
+    return f
+
+
+def _learned():
+    try:
+        d = json.load(open(PICK_STORE, encoding="utf-8"))
+        return d.get("w", {}) if d.get("n", 0) >= 8 else {}
+    except Exception:
+        return {}
+
+
 def photo_scores(data):
-    """사진마다 점수(0~1쯤)와 이유. 선명도·얼굴 선명도·얼굴 크기·잘린 얼굴·얼굴 수."""
+    """사진마다 점수(0~1쯤)와 이유. 선명도·얼굴·웃음·눈 감음·카메라 보기·가림·밝기 + 선생님이 고른 걸로 배운 만큼."""
     import numpy as np
     its = [it for it in data["items"] if it["kind"] == "photo"]
     if not its:
@@ -813,51 +853,81 @@ def photo_scores(data):
     faces = {}
     for f in data["faces"]:
         faces.setdefault(f["item"], []).append(f)
+    W = _learned()
     out = {}
     for it in its:
-        w, h = it.get("w") or 1, it.get("h") or 1
         fl = faces.get(it["id"], [])
-        s_sharp = min(1.5, it["sharp"] / med) / 1.5
+        f = _feats(it, fl, med)
         why = []
         if fl:
-            fs = sorted(fl, key=lambda f: -f["box"][2] * f["box"][3])[:4]
-            s_face = float(np.mean([min(1.0, f.get("fsharp", 50) / 80) for f in fs]))
-            s_size = min(1.0, (fs[0]["box"][2] * fs[0]["box"][3]) / 0.06)
-            cut = 0
-            for f in fs:
-                x, y, bw, bh = f["box"]
-                if x < 0.01 or y < 0.01 or x + bw > 0.99 or y + bh > 0.99:
-                    cut += 1
-            s_cut = cut / len(fs)
-            s_n = min(1.0, len(fl) / 4)
-            sc = 0.32 * s_sharp + 0.28 * s_face + 0.18 * s_size + 0.12 * s_n + 0.1 - 0.25 * s_cut
-            ex = [e for e in (it.get("expr") or []) if e]          # AI(눈·웃음)가 있으면
-            if ex:
-                closed = sum(1 for e in ex if e["blink"] > 0.55) / len(ex)
-                smile = float(np.mean([e["smile"] for e in ex]))
-                sc += 0.2 * smile - 0.35 * closed
-                if closed:
-                    why.insert(0, "눈 감은 친구가 있어요")
-                elif smile > 0.5:
-                    why.insert(0, "활짝 웃었어요")
-            if s_face > 0.75:
+            sc = 0.32 * f["sharp"] + 0.28 * f["face"] + 0.18 * f["size"] + 0.12 * f["many"] + 0.1 - 0.25 * f["cut"]
+            if it.get("expr"):
+                sc += 0.2 * f["smile"] - 0.35 * f["closed"] + 0.14 * (f["front"] - 0.5)
+                if f["closed"]:
+                    why.append("눈 감은 친구가 있어요")
+                elif f["smile"] > 0.5:
+                    why.append("활짝 웃었어요")
+                if f["front"] > 0.78 and not f["closed"]:
+                    why.append("카메라를 봐요")
+                ex = [e for e in it["expr"] if e]
+                n_open = sum(1 for e in ex if e["blink"] <= 0.55)
+                sc += 0.03 * min(n_open, 6)                 # 단체 사진: 눈 뜬 친구가 많을수록
+            sc -= 0.12 * f["hidden"]
+            if f["hidden"] >= 0.5:
+                why.append("얼굴이 가려졌어요")
+            if f["face"] > 0.75:
                 why.append("얼굴이 또렷해요")
-            if s_size > 0.7:
+            if f["size"] > 0.7:
                 why.append("얼굴이 크게 나왔어요")
             if len(fl) >= 3:
                 why.append(f"{len(fl)}명이 함께 나왔어요")
-            if s_cut:
+            if f["cut"]:
                 why.append("얼굴이 조금 잘렸어요")
         else:
-            sc = 0.32 * s_sharp + 0.05
-        if it.get("iqa") is not None:                             # AI 사진 점수가 있으면
-            sc += 0.3 * (it["iqa"] - 0.5)
+            sc = 0.32 * f["sharp"] + 0.05
+        sc -= 0.12 * min(1.0, f["dark"]) + 0.1 * min(1.0, f["bright"])
+        if f["dark"] > 0.5:
+            why.append("어두워요")
+        elif f["bright"] > 0.5:
+            why.append("너무 밝아요")
+        if it.get("iqa") is not None:
+            sc += 0.3 * f["iqa"]
             if it["iqa"] > 0.7 and len(why) < 2:
                 why.append("사진이 잘 나왔어요")
-        if s_sharp > 0.8 and not why:
+        if W:                                               # 선생님이 고른 사진으로 배운 취향
+            sc += max(-0.15, min(0.15, sum(W.get(k, 0) * v for k, v in f.items())))
+        if f["sharp"] > 0.8 and not why:
             why.append("가장 선명해요")
-        out[it["id"]] = {"score": round(float(sc), 3), "why": why[:2]}
+        bad = [w for w in why if w in ("눈 감은 친구가 있어요", "얼굴이 가려졌어요", "어두워요", "너무 밝아요", "얼굴이 조금 잘렸어요")]
+        good = [w for w in why if w not in bad]
+        out[it["id"]] = {"score": round(float(sc), 3), "why": (bad[:1] + good)[:2] if bad else good[:2], "feats": f}
     return out
+
+
+def learn_pick(data, chosen_ids, other_ids):
+    """선생님이 비슷한 사진 중 고른 것 → 고른 사진과 안 고른 사진의 특징 차이로 취향을 조금씩 배움 (PC 안에만 저장)"""
+    import numpy as np
+    sc = photo_scores(data)
+    try:
+        d = json.load(open(PICK_STORE, encoding="utf-8"))
+    except Exception:
+        d = {"pairs": [], "w": {}, "n": 0}
+    for c in chosen_ids:
+        for o in other_ids:
+            if c in sc and o in sc:
+                d["pairs"].append([round(sc[c]["feats"][k] - sc[o]["feats"][k], 4) for k in FEATS])
+    d["pairs"] = d["pairs"][-400:]
+    d["n"] = len(d["pairs"])
+    if d["n"] >= 8:                                         # 작은 로지스틱 회귀 (고른 쪽이 이기도록)
+        X = np.array(d["pairs"], dtype=float)
+        w = np.zeros(len(FEATS))
+        for _ in range(300):
+            p = 1 / (1 + np.exp(-(X @ w)))
+            w -= 0.5 * (X.T @ (p - 1) / len(X) + 0.05 * w)
+        d["w"] = {k: round(float(v) * 0.1, 4) for k, v in zip(FEATS, w)}   # 작게 반영
+    os.makedirs(DATA_DIR, exist_ok=True)
+    json.dump(d, open(PICK_STORE, "w", encoding="utf-8"), ensure_ascii=False)
+    return d["n"]
 
 
 def burst_groups(data, scene=None, max_gap=150, ham=9, sim=0.93):

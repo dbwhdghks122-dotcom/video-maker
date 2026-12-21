@@ -333,8 +333,18 @@ def face_expr(img_bgr, boxes):
                 out.append(None)
                 continue
             bs = {c.category_name: c.score for c in res.face_blendshapes[0]}
+            # 카메라를 보는지: 고개 돌림(코가 두 눈 가운데서 얼마나 벗어났나) + 눈동자 방향
+            front = None
+            try:
+                L = res.face_landmarks[0]
+                lx, rx, nx = L[33].x, L[263].x, L[1].x
+                yaw = abs((nx - lx) / max(1e-3, rx - lx) - 0.5) * 2.4
+                gaze = max(bs.get(k, 0) for k in ("eyeLookOutLeft", "eyeLookOutRight", "eyeLookInLeft", "eyeLookInRight", "eyeLookUpLeft", "eyeLookDownLeft"))
+                front = round(max(0.0, 1 - min(1.0, yaw) * 0.7 - max(0.0, gaze - 0.35) * 0.8), 3)
+            except Exception:
+                pass
             out.append({"blink": round(min(bs.get("eyeBlinkLeft", 0), bs.get("eyeBlinkRight", 0)), 3),
-                        "smile": round((bs.get("mouthSmileLeft", 0) + bs.get("mouthSmileRight", 0)) / 2, 3)})
+                        "smile": round((bs.get("mouthSmileLeft", 0) + bs.get("mouthSmileRight", 0)) / 2, 3), "front": front})
         return out
 
 
