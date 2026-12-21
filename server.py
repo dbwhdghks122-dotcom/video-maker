@@ -9,7 +9,7 @@ WEB = os.path.join(APP, "web")
 DATA = core.DATA_DIR
 PROJ_DIR = os.path.join(DATA, "프로젝트")
 GLOBAL_P = os.path.join(DATA, "settings.json")
-VERSION = "4.3"
+VERSION = "4.4"
 DEFAULT_REPO = "dbwhdghks122-dotcom/video-maker"
 
 
@@ -479,7 +479,7 @@ def media_count():
 def api_state(q, b):
     out = {"version": VERSION, "folder": S.folder, "name": os.path.basename(S.folder) if S.folder else None,
            "analyzed": bool(S.data), "job": job_view("main"), "aux": job_view("aux"), "lan": f"http://{lan_ip()}:{S.port}", "lan_all": [f"http://{i}:{S.port}" for i in lan_ips()],
-           "rev": S.rev, "speed": S.g.get("speed", {}), "ai": {"scene": ai.ok("scene"), "faces": ai.ok("faces")}, "sizes": S.g.get("mbps", {}), "in_project": bool(S.folder and os.path.normpath(S.folder).startswith(os.path.normpath(PROJ_DIR)))}
+           "rev": S.rev, "speed": S.g.get("speed", {}), "ai": {k: ai.ok(k) for k in ("scene", "faces", "caption", "speech")}, "sizes": S.g.get("mbps", {}), "in_project": bool(S.folder and os.path.normpath(S.folder).startswith(os.path.normpath(PROJ_DIR)))}
     if S.folder:
         out["style"] = S.pr["style"]
         out["files"] = media_count()
@@ -688,7 +688,7 @@ def api_ai_sizes(q, b):
 
 
 def api_ai_install(q, b):
-    parts = [p for p in (b.get("parts") or ["gpu", "faces", "beats", "voice", "scene"]) if p in dict((k, 1) for k, *_ in ai.PARTS)]
+    parts = [p for p in (b.get("parts") or ai.ALL_PARTS) if p in ai.ALL_PARTS]
     size = b.get("scene_size", "g") if b.get("scene_size") in ai.SCENE_MODELS else "g"
 
     def job(j):
@@ -715,6 +715,42 @@ def api_ai_test(q, b):
 def api_ai_off(q, b):
     ai.set_off(b["part"], b.get("off", True))
     return ai.summary()
+
+
+def api_ai_caption(q, b):
+    """화면 하나의 자막 초안 3개 (Kanana) — 활동 이름·AI가 본 장면·아이 수만 넘김"""
+    if not ai.ok("caption"):
+        raise RuntimeError("먼저 'AI 기능'에서 자막 초안 쓰기를 설치해 주세요")
+    P = S.plan()
+    u = P["slides"][int(b["i"])]
+    its = [it for it in u["items"] if it["kind"] == "photo"]
+    tags = []
+    if its and ai.ok("scene"):
+        try:
+            r = ai.name_groups(S.folder, {"x": [os.path.join(S.folder, its[0]["path"])]})
+            tags = [n for n, _ in r.get("x", [])]
+        except Exception as e:
+            print("장면 보기 실패:", e)
+    fids = {it["id"] for it in its[:1]}
+    kids = sum(1 for f in S.data["faces"] if f["item"] in fids)
+    ex = [e for e in ((its[0].get("expr") if its else None) or []) if e]
+    smile = bool(ex) and sum(e["smile"] for e in ex) / len(ex) > 0.5
+    return {"captions": ai.captions(u.get("group_label") or "", tags, kids, smile)}
+
+
+def api_ai_transcribe(q, b):
+    """동영상 조각의 말소리 → 자막 후보 (Whisper)"""
+    if not ai.ok("speech"):
+        raise RuntimeError("먼저 'AI 기능'에서 말소리 → 자막을 설치해 주세요")
+    P = S.plan()
+    u = P["slides"][int(b["i"])]
+    it = u["items"][0]
+    if it["kind"] != "video":
+        raise RuntimeError("동영상 화면에서만 돼요")
+    B = render.Builder3(S.folder, S.data, S.pr, P, render.Ctx(S.pr["style"], 0.3, P.get("aspect")))
+    cs = [c for c in B.clip_sounds() if c["path"] == os.path.join(S.folder, it["path"])]
+    ss, ln = (cs[0]["ss"], cs[0]["len"]) if cs else (0.0, min(u["dur"], 8.0))
+    return {"text": ai.transcribe(os.path.join(S.folder, it["path"]), ss, ln)}
 
 
 def api_ai_names(q, b):
@@ -1179,6 +1215,11 @@ def still_bytes(which, i, px):
     with _thumb_lock:
         if key in S.stills:
             return S.stills[key]
+        if which == "slide" and i is not None and i < len(P["slides"]):
+            try:
+                ai.prepare(S.folder, S.data, S.pr, [P["slides"][i]])
+            except Exception as e:
+                print("AI 준비 건너뜀:", e)
         jpg = render.still3(S.folder, S.data, S.pr, P, which, px, i)
     if len(S.stills) > 40:
         for k in sorted(S.stills, key=lambda k: k[0])[:20]:
@@ -1227,6 +1268,16 @@ def api_render(q, b):
             j["progress"], j["total"] = i, max(1, tot)
         t0 = time.time()
         q = pr["style"].get("quality", "kakao")
+        try:          # AI(오린 스티커·선명한 사진)를 미리 만들어 둠 — 없으면 건너뜀
+            sl = P["slides"] if not preview else P["slides"][(pfrom or 0):(pfrom or 0) + 12]
+            def aprog(i, n):
+                j["msg"] = f"AI 준비 중 {i}/{n}"
+            ai.prepare(folder, data, pr, sl, aprog, lambda: S.cancel_flags["main"])
+            j["msg"] = ""
+        except InterruptedError:
+            raise
+        except Exception as e:
+            print("AI 준비 건너뜀:", e)
         r = render.render3(folder, data, pr, P, out, q, preview, prog, lambda: S.cancel_flags["main"], preview_from=pfrom)
         if not preview and not S.cancel_flags["main"] and r.get("seconds"):
             sp = S.g.setdefault("speed", {})          # 영상 1초당 걸린 시간 → 다음번 예상 시간
@@ -1399,7 +1450,22 @@ def api_kid_photos(q, b):
 
 # ---------------------------------------------------------------- 정리 제안 (흐린 사진·거의 같은 사진)
 def _ensure_expr(items):
-    """비슷한 사진 묶음에 든 사진만 눈 감음·웃음을 AI로 봄 (설치돼 있을 때, 한 번 계산하면 저장)"""
+    """비슷한 사진 묶음에 든 사진만 AI로 봄: 사진 점수 + 눈 감음·웃음 (설치돼 있을 때, 한 번 계산하면 저장)"""
+    if ai.ok("iqa"):
+        n = 0
+        for it in items:
+            if "iqa" not in it:
+                try:
+                    it["iqa"] = ai.photo_quality(os.path.join(S.folder, it["path"]))
+                except Exception as e:
+                    print("사진 점수 실패:", e)
+                    it["iqa"] = None
+                n += 1
+        if n:
+            try:
+                core.save_analysis(S.folder, S.data)
+            except Exception:
+                pass
     if not ai.ok("faces"):
         return
     faces = {}
@@ -1522,7 +1588,8 @@ POST = {"/api/project/new": api_project_new, "/api/project/open": api_project_op
         "/api/songs/set": api_songs_set, "/api/songs/youtube": api_song_youtube, "/api/songs/search": api_song_search, "/api/year/preview": api_year_preview, "/api/year/create": api_year_create,
         "/api/update/config": api_update_config, "/api/update/check": api_update_check, "/api/update/apply": api_update_apply,
         "/api/update/rollback": api_update_rollback, "/api/ai/install": api_ai_install, "/api/ai/test": api_ai_test,
-        "/api/ai/off": api_ai_off, "/api/ai/names": api_ai_names, "/api/ai/sizes": api_ai_sizes, "/api/songs/pc": api_song_pc,
+        "/api/ai/off": api_ai_off, "/api/ai/names": api_ai_names, "/api/ai/sizes": api_ai_sizes,
+        "/api/ai/caption": api_ai_caption, "/api/ai/transcribe": api_ai_transcribe, "/api/songs/pc": api_song_pc,
         "/api/songs/edit": api_song_edit, "/api/ytdlp/update": api_ytdlp_update, "/api/style": api_style,
         "/api/render": api_render, "/api/open_path": api_open_path, "/api/ping": api_ping,
         "/api/project/rename": api_project_rename, "/api/project/delete": api_project_delete,

@@ -998,6 +998,11 @@ class Builder3:
         return out
 
     def load(self, it, max_side):
+        sr = os.path.join(core.work_dir(self.folder), "sr", it["uid"] + ".jpg")
+        if max_side > 1300 and os.path.exists(sr):     # AI로 선명하게 키워 둔 사본
+            img = core.load_image(sr, max_side)
+            lut = build_lut(img, self.style.get("enhance", True), self.ctx.th["grade"])
+            return self.hide_faces(apply_grade(img, lut, self.ctx.th["grade"]), it)
         mid = os.path.join(core.work_dir(self.folder), "mid", it["uid"] + ".jpg")
         if max_side <= 1300 and os.path.exists(mid):  # 4컷 칸·미리보기는 중간 사본으로 충분 (빠름)
             img = cv2.imdecode(np.fromfile(mid, np.uint8), cv2.IMREAD_COLOR)
@@ -1299,9 +1304,18 @@ class Builder3:
                 else:
                     spr = actpics.sticker(ap, int(200 * U))
                     apos, skip = (spr, ox + W * 0.075 - spr.width / 2, oy + H * (0.86 if not portrait else 0.93) - spr.height / 2), 0
+        # AI로 오린 아이 스티커 (설치돼 있고 미리 만들어 둔 것만) → 오른쪽 아래 자리
+        kid = None
+        cc = cutout_candidate(self.data, u)
+        if cc:
+            cp = os.path.join(core.work_dir(self.folder), "cutout", cc[0]["uid"] + ".png")
+            if os.path.exists(cp):
+                rgba = cv2.imdecode(np.fromfile(cp, np.uint8), cv2.IMREAD_UNCHANGED)
+                if rgba is not None and rgba.shape[2] == 4:
+                    kid = kid_sticker(rgba, int(min(W, H) * (0.30 if not portrait else 0.22)))
         # 장식 스티커 (네 모서리)
         for j, (name, size, sx, sy) in enumerate(kcards.sticker_slots(key, W, H, seed)):
-            if j == skip:
+            if j == skip or (kid is not None and j == 1):
                 continue
             sp = kcards.sticker(name, size)
             paste_rgba(comp, sp, ox + sx - sp.width / 2, oy + sy - sp.height / 2)
@@ -1309,6 +1323,8 @@ class Builder3:
         paste_rgba(comp, banner, ox + (W - banner.width) / 2, by)
         if apos:
             paste_rgba(comp, *apos)
+        if kid is not None:
+            paste_rgba(comp, kid, ox + W * (0.985 if not portrait else 0.98) - kid.width, oy + H * 0.995 - kid.height)
         cap = self.caption(u)
         if cap:
             bb = kcards.bubble(cap, key, W, H, ctx.bf if ctx.bf.endswith(".ttf") else "Jua-Regular.ttf")
@@ -1572,6 +1588,50 @@ def clean_voices(folder, clips):
         except Exception as e:
             print("목소리 잡음 줄이기 실패 (원래 소리로):", e)
             out.append(c)
+    return out
+
+
+def cutout_candidate(data, u):
+    """활동 카드(첫 장)에 붙일 '오린 아이 스티커' 후보: 혼자 크게 나온 사진 → (item, 얼굴 상자)"""
+    if not u.get("first_in_group") or u.get("kind") not in ("single", "collage"):
+        return None
+    ids = {it["id"]: it for it in u.get("items", []) if it["kind"] == "photo"}
+    faces = {}
+    for f in data.get("faces", []):
+        if f["item"] in ids:
+            faces.setdefault(f["item"], []).append(f)
+    best = None
+    for iid, fs in faces.items():
+        if len(fs) != 1:
+            continue
+        a = fs[0]["box"][2] * fs[0]["box"][3]
+        if a >= 0.02 and (best is None or a > best[0]):
+            best = (a, ids[iid], fs[0]["box"])
+    return (best[1], best[2]) if best else None
+
+
+def kid_sticker(rgba_bgra, height):
+    """오린 아이 → 흰 테두리 + 그림자 스티커 (PIL RGBA)"""
+    h0, w0 = rgba_bgra.shape[:2]
+    s = height / h0
+    im = cv2.resize(rgba_bgra, (max(1, int(w0 * s)), max(1, int(h0 * s))), interpolation=cv2.INTER_AREA)
+    a = im[:, :, 3]
+    pad = max(6, int(height * 0.06))
+    A = cv2.copyMakeBorder(a, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=0)
+    k = max(5, int(height * 0.045)) | 1
+    dil = cv2.dilate((A > 100).astype(np.uint8) * 255, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+    dil = cv2.GaussianBlur(dil, (3, 3), 0)
+    out = Image.new("RGBA", (A.shape[1], A.shape[0] + pad // 2), (0, 0, 0, 0))
+    sh = np.zeros((A.shape[0], A.shape[1], 4), np.uint8)
+    sh[..., :3] = (70, 50, 40)
+    sh[..., 3] = (cv2.GaussianBlur(dil, (0, 0), max(2, height * 0.015)) * 0.3).astype(np.uint8)
+    out.alpha_composite(Image.fromarray(sh), (0, pad // 2))
+    wt = np.zeros_like(sh)
+    wt[..., :3] = 255
+    wt[..., 3] = dil
+    out.alpha_composite(Image.fromarray(wt))
+    body = cv2.cvtColor(im, cv2.COLOR_BGRA2RGBA)
+    out.alpha_composite(Image.fromarray(body), (pad, pad))
     return out
 
 

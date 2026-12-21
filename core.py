@@ -829,6 +829,10 @@ def photo_scores(data):
                 why.append("얼굴이 조금 잘렸어요")
         else:
             sc = 0.32 * s_sharp + 0.05
+        if it.get("iqa") is not None:                             # AI 사진 점수가 있으면
+            sc += 0.3 * (it["iqa"] - 0.5)
+            if it["iqa"] > 0.7 and len(why) < 2:
+                why.append("사진이 잘 나왔어요")
         if s_sharp > 0.8 and not why:
             why.append("가장 선명해요")
         out[it["id"]] = {"score": round(float(sc), 3), "why": why[:2]}

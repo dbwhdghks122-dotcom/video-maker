@@ -1016,7 +1016,7 @@ async function sysSheet() {
     `영상 인코딩: ${test.encoder}`, ...(test.tests || []).map((t) => `${t.ok ? "OK" : "실패"} ${t.name} ${t.sec}초 ${t.note || ""}`)].join("\n") : "";
   const body = () => {
     if (!U || !A) return h("div", {}, err ? h("p", { class: "muted" }, err) : h("div", { class: "spin" }));
-    const totalGb = A.parts.filter((p) => !p.ok).reduce((a, p) => a + (p.key === "scene" ? (size === "g" ? 4 : 2) : p.gb), 0);
+    const totalGb = A.parts.filter((p) => !p.ok && !p.off).reduce((a, p) => a + (p.key === "scene" ? (size === "g" ? 4 : 2) : p.gb), 0);
     return h("div", {},
       busy ? h("div", { class: "card upbusy" }, h("div", { class: "spin" }), h("b", {}, busy),
         A._pct ? h("div", { class: "bar" }, h("i", { style: { width: A._pct + "%" } })) : null,
@@ -1038,13 +1038,14 @@ async function sysSheet() {
       h("div", { class: "card" }, h("h3", {}, "AI 기능"),
         h("p", { class: "small muted", style: { margin: "4px 0 10px" } },
           A.gpu && A.gpu.cuda ? `그래픽카드: ${A.gpu.name} (${A.gpu.vram_gb}GB)` : A.gpu && A.gpu.torch ? "GPU 계산 엔진이 있지만 그래픽카드를 못 썼어요" : "그래픽카드 AI는 아직 설치 전이에요", ` · 영상 인코딩: ${A.encoder}`),
-        h("div", { class: "ailist" }, A.parts.map((p) => h("div", { class: "airow" },
-          h("span", { class: "aidot " + (p.ok ? "ok" : p.error ? "bad" : "") }),
-          h("div", { class: "grow" }, h("b", {}, p.name), h("small", {}, p.error ? "설치 안 됨: " + p.error.slice(0, 80) : p.desc)),
-          h("small", { class: "muted" }, p.ok ? "켜짐" : p.key === "scene" ? (size === "g" ? "약 4GB" : "약 2GB") : `약 ${p.gb}GB`)))),
+        [["기본", A.parts.slice(0, 5)], ["추가", A.parts.slice(5)]].map(([t, ps]) => h("div", { class: "ailist" }, h("div", { class: "aisec" }, t), ps.map((p) => h("div", { class: "airow" },
+          h("span", { class: "aidot " + (p.ok ? "ok" : p.off ? "" : p.error ? "bad" : "") }),
+          h("div", { class: "grow" }, h("b", {}, p.name), h("small", {}, p.error && !p.ok ? "설치 안 됨: " + p.error.slice(0, 80) : p.desc)),
+          p.ok || p.off ? h("button", { class: "btn xs " + (p.off ? "gray" : ""), disabled: p.key === "gpu", onclick: async () => { try { A = Object.assign(await api("/api/ai/off", { part: p.key, off: !p.off }), { _log: A._log }); paintSheet(); } catch (e) { fail(e); } } }, p.off ? "꺼짐" : "켜짐")
+            : h("small", { class: "muted" }, p.key === "scene" ? (size === "g" ? "약 4GB" : "약 2GB") : `약 ${p.gb}GB`))))),
         A.parts.some((p) => p.key === "scene" && !p.ok) ? h("div", { class: "field", style: { marginTop: "10px" } }, h("label", {}, "활동 이름 맞히기 모델 크기"),
           h("div", { class: "seg" }, [["g", "가장 큼 (정확)"], ["so400m", "큼 (가벼움)"]].map(([v, l]) => h("button", { class: size === v ? "on" : "", onclick: () => { size = v; paintSheet(); } }, l)))) : null,
-        A.parts.some((p) => !p.ok) ? h("button", { class: "btn pri block", style: { marginTop: "12px" }, disabled: !!busy, onclick: () => confirmSheet("AI 기능 설치",
+        A.parts.some((p) => !p.ok && !p.off) ? h("button", { class: "btn pri block", style: { marginTop: "12px" }, disabled: !!busy, onclick: () => confirmSheet("AI 기능 설치",
           `안 깔린 것만 받아요 (모두 약 ${totalGb.toFixed(1)}GB, 처음 한 번). 받는 곳: PyTorch·Hugging Face·Google 공식 배포처. 사진은 밖으로 나가지 않아요. 설치하는 동안에도 프로그램은 쓸 수 있어요.`, "설치 시작", install) },
           `AI 기능 설치 (약 ${totalGb.toFixed(1)}GB)`) : h("p", { class: "hint" }, "모두 설치돼 있어요"),
         h("div", { class: "row wrap", style: { gap: "8px", marginTop: "10px" } },
@@ -1171,12 +1172,21 @@ function slideSheet(s) {
     try { await load("plan"); const P = data("plan"); img.classList.add("ld"); const f2 = new Image(); f2.onload = () => { img.src = f2.src; img.classList.remove("ld"); }; f2.src = media(`/api/still?w=slide&i=${s.i}&px=760&r=${P.rev}&k=${Date.now()}`); } catch (e) {}
   };
   const isCard = s.first && s.group && ["kids", "story"].includes(S.st.style.theme) && s.kind !== "clip";
+  let aiCaps = [], aiBusy = false;
   if (isCard && (!data("groups") || !PICS)) Promise.all([need("groups"), picsData()]).then(() => paintSheet()).catch(() => {});
   openSheet(s.chapter ? s.chapter[0] : s.label, () => h("div", { class: "col" }, img,
     isCard && data("groups") ? h("div", { class: "lookbox" }, lookRows(s.group, refreshImg)) : null,
     s.n > 1 ? h("div", { class: "collrow" }, s.items.map((it, i) => h("img", { src: media(it.thumb), alt: "", onclick: () => viewer(s.items, i) }))) : null,
     h("div", { class: "field", style: { margin: "4px 0 0" } }, h("label", {}, "자막"), h("div", { class: "row" }, cap, h("button", { class: "btn pri", onclick: () => saveCap() }, "저장")),
-      h("div", { class: "sugg" }, captionIdeas(s).map((t) => h("button", { onclick: () => saveCap(t) }, t)))),
+      h("div", { class: "sugg" }, [...aiCaps, ...captionIdeas(s)].map((t) => h("button", { class: aiCaps.includes(t) ? "ai" : "", onclick: () => saveCap(t) }, t))),
+      (S.st.ai || {}).caption && s.kind !== "clip" ? h("button", { class: "btn sm gray", style: { marginTop: "8px" }, disabled: aiBusy, onclick: async () => {
+        aiBusy = true; paintSheet();
+        try { const r = await api("/api/ai/caption", { i: s.i }); aiCaps = r.captions || []; if (!aiCaps.length) toast("이번엔 못 썼어요. 다시 눌러보세요"); } catch (e) { fail(e); }
+        aiBusy = false; paintSheet(); } }, aiBusy ? "AI가 쓰는 중…" : "AI 자막 초안 받기") : null,
+      (S.st.ai || {}).speech && s.kind === "clip" ? h("button", { class: "btn sm gray", style: { marginTop: "8px" }, disabled: aiBusy, onclick: async () => {
+        aiBusy = true; paintSheet();
+        try { const r = await api("/api/ai/transcribe", { i: s.i }); if (r.text) { aiCaps = [r.text.slice(0, 40)]; cap.value = r.text.slice(0, 40); } else toast("말소리를 못 찾았어요"); } catch (e) { fail(e); }
+        aiBusy = false; paintSheet(); } }, aiBusy ? "듣는 중…" : "아이가 한 말로 자막 만들기") : null),
     h("div", { class: "actions" },
       s.kind === "collage" ? h("button", { onclick: lay }, "다른 배치로 바꾸기", h("small", {}, "누를 때마다 바뀌어요")) : null,
       s.kind !== "clip" && s.n ? h("button", { onclick: () => viewer(s.items, 0) }, "사진 크게 보고 초점 맞추기") : null,

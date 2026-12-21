@@ -39,7 +39,17 @@ PARTS = [  # (키, 이름, 설명, 예상 크기 GB)
     ("beats", "노래 박자 찾기 (Beat This!)", "사진이 박자에 딱 맞게 넘어가요", 0.1),
     ("voice", "목소리 잡음 줄이기 (DeepFilterNet3)", "동영상 속 아이 목소리가 또렷해져요", 0.05),
     ("scene", "활동 이름 맞히기 (SigLIP 2)", "사진만 보고 활동 이름을 추천해요", 4.0),
+    ("caption", "자막 초안 쓰기 (카카오 Kanana 1.5)", "활동·장면에 맞는 귀여운 자막을 3개씩 써줘요", 4.3),
+    ("iqa", "사진 잘 나왔는지 점수 (pyiqa TOPIQ)", "잘 나온 한 장 고르기가 더 정확해져요", 0.3),
+    ("speech", "동영상 말소리 → 자막 (Whisper)", "아이가 한 말을 자막 후보로 보여줘요", 1.6),
+    ("cutout", "아이 오려서 스티커 (BiRefNet)", "활동 카드에 아이를 오린 스티커를 붙여요", 0.9),
+    ("sr", "작은 사진 선명하게 (Real-ESRGAN)", "카톡으로 작아진 사진을 2배로 또렷하게", 0.1),
 ]
+EXTRA_MODELS = {"caption": "kakaocorp/kanana-1.5-2.1b-instruct-2505", "speech": "openai/whisper-large-v3-turbo",
+                "cutout": "ZhengPeng7/BiRefNet"}
+SR_URLS = ["https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth",
+           "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth"]
+ALL_PARTS = [k for k, *_ in PARTS]
 NOWIN = 0x08000000 if os.name == "nt" else 0
 _lock = threading.Lock()
 _cache = {}
@@ -66,10 +76,10 @@ def _has(mod):
         return False
 
 
-def ok(part):
+def ok(part, respect_off=True):
     """그 기능을 지금 쓸 수 있는지 (설치돼 있고 꺼두지 않았으면)"""
     st = _status()
-    if st.get("off", {}).get(part):
+    if respect_off and st.get("off", {}).get(part):
         return False
     if part == "faces":
         return _has("mediapipe") and os.path.exists(os.path.join(AI_DIR, "face_landmarker.task"))
@@ -81,6 +91,12 @@ def ok(part):
         return _has("transformers") and _has("torch") and bool(st.get("scene_path")) and os.path.isdir(st.get("scene_path", ""))
     if part == "gpu":
         return gpu_info().get("cuda", False)
+    if part in ("caption", "speech", "cutout"):
+        return _has("transformers") and _has("torch") and os.path.isdir(st.get(part + "_path", "") or "-")
+    if part == "iqa":
+        return _has("pyiqa") and _has("torch")
+    if part == "sr":
+        return _has("spandrel") and _has("torch") and os.path.exists(st.get("sr_path", "") or "-")
     return False
 
 
@@ -113,7 +129,7 @@ def summary():
     g = gpu_info()
     parts = []
     for k, name, desc, gb in PARTS:
-        parts.append({"key": k, "name": name, "desc": desc, "gb": gb, "ok": ok(k), "error": st.get("errors", {}).get(k),
+        parts.append({"key": k, "name": name, "desc": desc, "gb": gb, "ok": ok(k), "installed": ok(k, False), "error": st.get("errors", {}).get(k),
                       "off": bool(st.get("off", {}).get(k))})
     try:
         import render
@@ -210,7 +226,7 @@ def install(parts, scene_size="g", progress=None, cancel=lambda: False):
         if progress:
             progress(None, m)
 
-    steps = [p for p in ["gpu", "faces", "beats", "voice", "scene"] if p in parts]
+    steps = [p for p in ALL_PARTS if p in parts and not ok(p, respect_off=False) and not st.get("off", {}).get(p)]
     for i, part in enumerate(steps):
         if cancel():
             raise InterruptedError
@@ -247,6 +263,31 @@ def install(parts, scene_size="g", progress=None, cancel=lambda: False):
                 log(f"  모델 받는 중: {repo} (수 GB, 시간이 걸려요)")
                 path = snapshot_download(repo, allow_patterns=["*.json", "*.safetensors", "*.model", "*.txt", "*.py"])
                 st["scene_path"], st["scene_size"] = path, scene_size
+                _save_status(st)
+            elif part in ("caption", "speech", "cutout"):
+                extra = {"caption": ["transformers>=4.49", "accelerate", "safetensors", "huggingface_hub"],
+                         "speech": ["transformers>=4.49", "accelerate", "huggingface_hub"],
+                         "cutout": ["transformers>=4.49", "timm", "kornia", "einops", "huggingface_hub"]}[part]
+                _pip(extra, log)
+                from huggingface_hub import snapshot_download
+                log(f"  모델 받는 중: {EXTRA_MODELS[part]}")
+                st[part + "_path"] = snapshot_download(EXTRA_MODELS[part], allow_patterns=["*.json", "*.safetensors", "*.model", "*.txt", "*.py", "*.tiktoken"])
+                _save_status(st)
+            elif part == "iqa":
+                _pip(["pyiqa"], log)
+                _iqa()                                  # 처음 한 번 모델 받기
+            elif part == "sr":
+                _pip(["spandrel"], log)
+                dest = os.path.join(AI_DIR, "RealESRGAN_x2.pth")
+                for u in SR_URLS:
+                    try:
+                        _download(u, dest, log)
+                        st["sr_path"], st["sr_scale_src"] = dest, (4 if "x4" in u else 2)
+                        break
+                    except Exception as e:
+                        log(f"  다른 곳에서 받아볼게요 ({e})")
+                if not st.get("sr_path"):
+                    raise RuntimeError("Real-ESRGAN 모델을 받지 못했어요")
                 _save_status(st)
             log(f"✓ {part}")
         except InterruptedError:
@@ -442,6 +483,206 @@ def name_groups(folder, groups_items, progress=None, topk=3):
     return out
 
 
+# ---------------------------------------------------------------- ⑥ 자막 초안 (Kanana)
+def _llm():
+    if "llm" not in _cache:
+        import torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+        path = _status()["caption_path"]
+        tok = AutoTokenizer.from_pretrained(path)
+        kw = {"torch_dtype": torch.bfloat16 if device() == "cuda" else torch.float32}
+        if device() == "cuda":
+            kw["device_map"] = "auto"          # 그래픽 메모리가 모자라면 일부는 CPU로
+        model = AutoModelForCausalLM.from_pretrained(path, **kw).eval()
+        _cache["llm"] = (tok, model, torch)
+    return _cache["llm"]
+
+
+def captions(activity, tags=(), kids=0, smile=False, n=3):
+    """활동 이름·AI가 본 장면 → 귀여운 자막 n개 (사진 자체는 보내지 않음)"""
+    tok, model, torch = _llm()
+    info = [f"활동: {activity or '어린이집 활동'}"]
+    if tags:
+        info.append("사진 속 장면: " + ", ".join(tags[:3]))
+    if kids:
+        info.append(f"사진 속 아이 수: {kids}명" + (" (활짝 웃고 있음)" if smile else ""))
+    msg = [{"role": "system", "content": "너는 어린이집 선생님이야. 학부모에게 보낼 반 영상의 사진 자막을 쓴다."},
+           {"role": "user", "content": "\n".join(info) + f"\n\n위 사진에 어울리는 귀엽고 따뜻한 한국어 자막을 {n}개 써줘. "
+            "각각 한 줄, 18자 이내, 아이 이름·이모지·번호 없이, 줄바꿈으로만 구분해."}]
+    ids = tok.apply_chat_template(msg, add_generation_prompt=True, return_tensors="pt").to(model.device)
+    with _lock, torch.no_grad():
+        out = model.generate(ids, max_new_tokens=120, do_sample=True, temperature=0.8, top_p=0.9, pad_token_id=tok.eos_token_id)
+    text = tok.decode(out[0][ids.shape[1]:], skip_special_tokens=True)
+    lines = []
+    for l in text.splitlines():
+        l = l.strip().lstrip("-•*0123456789.) ").strip().strip('"').strip()
+        if 2 <= len(l) <= 30 and l not in lines:
+            lines.append(l)
+    return lines[:n]
+
+
+# ---------------------------------------------------------------- ⑦ 사진 점수 (pyiqa)
+def _iqa():
+    if "iqa" not in _cache:
+        import pyiqa
+        _cache["iqa"] = pyiqa.create_metric("topiq_nr", device=device())
+    return _cache["iqa"]
+
+
+def photo_quality(path):
+    """0~1 (높을수록 잘 나온 사진)"""
+    import cv2
+    import torch
+    img = core.load_image(path, 1024)
+    x = torch.from_numpy(cv2.cvtColor(img, cv2.COLOR_BGR2RGB)).permute(2, 0, 1).float().div(255).unsqueeze(0)
+    with _lock, torch.no_grad():
+        v = float(_iqa()(x.to(device())).item())
+    return round(max(0.0, min(1.0, v)), 3)
+
+
+# ---------------------------------------------------------------- ⑧ 말소리 → 자막 (Whisper)
+def _asr():
+    if "asr" not in _cache:
+        import torch
+        from transformers import pipeline
+        _cache["asr"] = pipeline("automatic-speech-recognition", model=_status()["speech_path"],
+                                 torch_dtype=torch.float16 if device() == "cuda" else torch.float32, device=0 if device() == "cuda" else -1)
+    return _cache["asr"]
+
+
+def transcribe(src, ss, length):
+    import audio as _a
+    r = subprocess.run([_a.ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-ss", f"{ss:.3f}", "-t", f"{min(length, 30):.3f}", "-i", src,
+                        "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"], capture_output=True, creationflags=NOWIN)
+    x = np.frombuffer(r.stdout, np.int16).astype(np.float32) / 32768
+    if len(x) < 1600:
+        return ""
+    with _lock:
+        out = _asr()({"raw": x, "sampling_rate": 16000}, generate_kwargs={"language": "korean", "task": "transcribe"})
+    return (out.get("text") or "").strip()
+
+
+# ---------------------------------------------------------------- ⑨ 아이 오리기 (BiRefNet)
+def _bire():
+    if "bire" not in _cache:
+        import torch
+        from transformers import AutoModelForImageSegmentation
+        m = AutoModelForImageSegmentation.from_pretrained(_status()["cutout_path"], trust_remote_code=True)
+        m = m.to(device()).eval()
+        if device() == "cuda":
+            m = m.half()
+        _cache["bire"] = (m, torch)
+    return _cache["bire"]
+
+
+def cutout(img_bgr, box=None):
+    """사진(또는 얼굴 주변) → 배경을 지운 RGBA (numpy, BGRA)"""
+    import cv2
+    m, torch = _bire()
+    H, W = img_bgr.shape[:2]
+    if box is not None:      # 얼굴 주변 상반신만
+        x, y, w, h = box
+        cx, cy = (x + w / 2) * W, (y + h / 2) * H
+        s = max(w * W, h * H)
+        x0, x1 = int(max(0, cx - s * 1.6)), int(min(W, cx + s * 1.6))
+        y0, y1 = int(max(0, cy - s * 1.3)), int(min(H, cy + s * 2.6))
+        img_bgr = img_bgr[y0:y1, x0:x1]
+    rgb = cv2.cvtColor(cv2.resize(img_bgr, (1024, 1024)), cv2.COLOR_BGR2RGB).astype(np.float32) / 255
+    rgb = (rgb - [0.485, 0.456, 0.406]) / [0.229, 0.224, 0.225]
+    x = torch.from_numpy(rgb.transpose(2, 0, 1)).unsqueeze(0).to(device())
+    x = x.half() if device() == "cuda" else x.float()
+    with _lock, torch.no_grad():
+        pred = m(x)[-1].sigmoid().float().cpu().numpy()[0, 0]
+    a = cv2.resize((pred * 255).astype(np.uint8), (img_bgr.shape[1], img_bgr.shape[0]))
+    return np.dstack([img_bgr, a])
+
+
+# ---------------------------------------------------------------- ⑩ 작은 사진 선명하게 (Real-ESRGAN)
+def _sr():
+    if "sr" not in _cache:
+        import torch
+        from spandrel import ModelLoader
+        st = _status()
+        m = ModelLoader().load_from_file(st["sr_path"]).model.to(device()).eval()
+        if device() == "cuda":
+            m = m.half()
+        _cache["sr"] = (m, torch, int(st.get("sr_scale_src", 2)))
+    return _cache["sr"]
+
+
+def upscale2(img_bgr, tile=384):
+    """2배 키우기 (조각내서 처리 → 그래픽 메모리 적게). 원본과 살짝 섞어 얼굴이 달라 보이지 않게."""
+    import cv2
+    m, torch, sc = _sr()
+    H, W = img_bgr.shape[:2]
+    out = np.zeros((H * sc, W * sc, 3), np.float32)
+    rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB).astype(np.float32) / 255
+    pad = 16
+    for y in range(0, H, tile):
+        for x in range(0, W, tile):
+            y0, x0, y1, x1 = max(0, y - pad), max(0, x - pad), min(H, y + tile + pad), min(W, x + tile + pad)
+            t = torch.from_numpy(rgb[y0:y1, x0:x1].transpose(2, 0, 1)).unsqueeze(0).to(device())
+            t = t.half() if device() == "cuda" else t
+            with _lock, torch.no_grad():
+                r = m(t).float().clamp(0, 1).cpu().numpy()[0].transpose(1, 2, 0)
+            oy, ox = (y - y0) * sc, (x - x0) * sc
+            hh, ww = min(tile, H - y) * sc, min(tile, W - x) * sc
+            out[y * sc:y * sc + hh, x * sc:x * sc + ww] = r[oy:oy + hh, ox:ox + ww]
+    res = cv2.cvtColor((out * 255).astype(np.uint8), cv2.COLOR_RGB2BGR)
+    if sc != 2:
+        res = cv2.resize(res, (W * 2, H * 2), interpolation=cv2.INTER_AREA)
+    base = cv2.resize(img_bgr, (W * 2, H * 2), interpolation=cv2.INTER_LANCZOS4)
+    return cv2.addWeighted(res, 0.75, base, 0.25, 0)
+
+
+# ---------------------------------------------------------------- 영상 만들기 전 준비 (오린 스티커·선명한 사진)
+def prepare(folder, data, pr, slides, progress=None, cancel=lambda: False):
+    """만들 화면에 필요한 AI 결과물을 미리 만들어 폴더에 저장 (영상 만드는 작업자들은 파일만 읽음)"""
+    import cv2
+    import render
+    st = pr.get("style", {})
+    wd = core.work_dir(folder)
+    jobs = []
+    if ok("sr") and st.get("ai_sr", True):
+        seen = set()
+        for u in slides:
+            for it in u.get("items", []):
+                if it["kind"] == "photo" and it["uid"] not in seen and max(it.get("w") or 9999, it.get("h") or 9999) < 1400:
+                    seen.add(it["uid"])
+                    p = os.path.join(wd, "sr", it["uid"] + ".jpg")
+                    if not os.path.exists(p):
+                        jobs.append(("sr", it, p))
+    if ok("cutout") and st.get("ai_cutout", True):
+        for u in slides:
+            c = render.cutout_candidate(data, u)
+            if c:
+                it, box = c
+                p = os.path.join(wd, "cutout", it["uid"] + ".png")
+                if not os.path.exists(p):
+                    jobs.append(("cut", (it, box), p))
+    for i, (kind, x, p) in enumerate(jobs):
+        if cancel():
+            raise InterruptedError
+        try:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            if kind == "sr":
+                img = core.load_image(os.path.join(folder, x["path"]), None)
+                cv2.imencode(".jpg", upscale2(img), [cv2.IMWRITE_JPEG_QUALITY, 94])[1].tofile(p)
+            else:
+                it, box = x
+                img = core.load_image(os.path.join(folder, it["path"]), 1600)
+                rgba = cutout(img, box)
+                ys, xs = np.where(rgba[:, :, 3] > 40)
+                if len(xs) > 400:
+                    rgba = rgba[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+                    cv2.imencode(".png", rgba)[1].tofile(p)
+        except Exception as e:
+            print("AI 준비 실패:", kind, e)
+        if progress:
+            progress(i + 1, len(jobs))
+    return len(jobs)
+
+
 # ---------------------------------------------------------------- 점검
 def self_test():
     """설치된 것마다 실제로 한 번 돌려 보고 걸린 시간을 알려줌 (결과는 화면에서 복사 가능)"""
@@ -480,5 +721,18 @@ def self_test():
         run("박자", _b)
     if ok("scene"):
         run("활동 이름", lambda: f"특징 길이 {text_emb(['물놀이']).shape[1]}")
+    if ok("caption"):
+        run("자막 초안", lambda: " / ".join(captions("고구마 캐기", ["고구마", "흙놀이"], 3, True)))
+    if ok("iqa"):
+        def _q():
+            p = os.path.join(AI_DIR, "_iqa_test.jpg")
+            import cv2
+            cv2.imwrite(p, (np.random.default_rng(0).random((480, 640, 3)) * 255).astype(np.uint8))
+            return f"점수 {photo_quality(p)}"
+        run("사진 점수", _q)
+    if ok("cutout"):
+        run("아이 오리기", lambda: f"크기 {cutout(img).shape}")
+    if ok("sr"):
+        run("선명하게", lambda: f"크기 {upscale2(img[:120, :160]).shape}")
     rep["tests"] = tests
     return rep
