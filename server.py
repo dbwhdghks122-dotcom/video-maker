@@ -9,7 +9,7 @@ WEB = os.path.join(APP, "web")
 DATA = core.DATA_DIR
 PROJ_DIR = os.path.join(DATA, "프로젝트")
 GLOBAL_P = os.path.join(DATA, "settings.json")
-VERSION = "4.4"
+VERSION = "4.4.1"
 DEFAULT_REPO = "dbwhdghks122-dotcom/video-maker"
 
 

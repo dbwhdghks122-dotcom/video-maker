@@ -658,3 +658,6 @@ video { width: 100%; border-radius: 14px; background: #000; display: block; max-
 .chip.ai { background: var(--acc-soft); }
 .aisec { font-size: 12px; font-weight: 700; color: var(--muted); margin-top: 6px; }
 .sugg button.ai { background: var(--acc-soft); }
+.aisum { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: center; padding: 12px; border-radius: 14px; background: var(--bg2); margin-bottom: 6px; }
+.aisum small { grid-column: 1; color: var(--muted); font-size: 12px; }
+.aisum button { grid-column: 2; grid-row: 1 / span 2; }

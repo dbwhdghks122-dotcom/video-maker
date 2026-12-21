@@ -39,13 +39,13 @@ PARTS = [  # (키, 이름, 설명, 예상 크기 GB)
     ("beats", "노래 박자 찾기 (Beat This!)", "사진이 박자에 딱 맞게 넘어가요", 0.1),
     ("voice", "목소리 잡음 줄이기 (DeepFilterNet3)", "동영상 속 아이 목소리가 또렷해져요", 0.05),
     ("scene", "활동 이름 맞히기 (SigLIP 2)", "사진만 보고 활동 이름을 추천해요", 4.0),
-    ("caption", "자막 초안 쓰기 (카카오 Kanana 1.5)", "활동·장면에 맞는 귀여운 자막을 3개씩 써줘요", 4.3),
+    ("caption", "자막 초안 쓰기 (카카오 Kanana-2 3B)", "활동·장면에 맞는 귀여운 자막을 3개씩 써줘요", 6.0),
     ("iqa", "사진 잘 나왔는지 점수 (pyiqa TOPIQ)", "잘 나온 한 장 고르기가 더 정확해져요", 0.3),
     ("speech", "동영상 말소리 → 자막 (Whisper)", "아이가 한 말을 자막 후보로 보여줘요", 1.6),
     ("cutout", "아이 오려서 스티커 (BiRefNet)", "활동 카드에 아이를 오린 스티커를 붙여요", 0.9),
     ("sr", "작은 사진 선명하게 (Real-ESRGAN)", "카톡으로 작아진 사진을 2배로 또렷하게", 0.1),
 ]
-EXTRA_MODELS = {"caption": "kakaocorp/kanana-1.5-2.1b-instruct-2505", "speech": "openai/whisper-large-v3-turbo",
+EXTRA_MODELS = {"caption": "kakaocorp/kanana-2-3b-instruct", "speech": "openai/whisper-large-v3-turbo",
                 "cutout": "ZhengPeng7/BiRefNet"}
 SR_URLS = ["https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/RealESRGAN_x2plus.pth",
            "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth"]
@@ -265,7 +265,7 @@ def install(parts, scene_size="g", progress=None, cancel=lambda: False):
                 st["scene_path"], st["scene_size"] = path, scene_size
                 _save_status(st)
             elif part in ("caption", "speech", "cutout"):
-                extra = {"caption": ["transformers>=4.49", "accelerate", "safetensors", "huggingface_hub"],
+                extra = {"caption": ["transformers>=4.57", "accelerate", "safetensors", "huggingface_hub"],
                          "speech": ["transformers>=4.49", "accelerate", "huggingface_hub"],
                          "cutout": ["transformers>=4.49", "timm", "kornia", "einops", "huggingface_hub"]}[part]
                 _pip(extra, log)
@@ -489,11 +489,11 @@ def _llm():
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
         path = _status()["caption_path"]
-        tok = AutoTokenizer.from_pretrained(path)
+        tok = AutoTokenizer.from_pretrained(path, trust_remote_code=True)
         kw = {"torch_dtype": torch.bfloat16 if device() == "cuda" else torch.float32}
         if device() == "cuda":
             kw["device_map"] = "auto"          # 그래픽 메모리가 모자라면 일부는 CPU로
-        model = AutoModelForCausalLM.from_pretrained(path, **kw).eval()
+        model = AutoModelForCausalLM.from_pretrained(path, trust_remote_code=True, **kw).eval()
         _cache["llm"] = (tok, model, torch)
     return _cache["llm"]
 

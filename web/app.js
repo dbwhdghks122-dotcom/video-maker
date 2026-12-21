@@ -973,7 +973,7 @@ async function viewStory(n) {
 /* 1년 모음: 분기 프로젝트들을 골라 활동마다 잘 나온 사진만 모아 새 프로젝트로 */
 /* ------------------------------------------------------------ 업데이트 · AI 기능 */
 async function sysSheet() {
-  let U = null, A = null, chk = null, busy = "", tick = null, test = null, err = "", sizes = null, size = "g", showCfg = false;
+  let U = null, A = null, chk = null, busy = "", tick = null, test = null, err = "", sizes = null, size = "g", showCfg = false, detail = false;
   const load2 = async () => { try { [U, A] = await Promise.all([api("/api/update/info"), api("/api/ai/info")]); err = ""; } catch (e) { err = easyErr(e.message); } if (stack.length) paintSheet(); };
   const auxJob = async () => { try { const st = await api("/api/state"); return st.aux; } catch (e) { return null; } };
   const follow = (kind, onDone) => {
@@ -1038,12 +1038,15 @@ async function sysSheet() {
       h("div", { class: "card" }, h("h3", {}, "AI 기능"),
         h("p", { class: "small muted", style: { margin: "4px 0 10px" } },
           A.gpu && A.gpu.cuda ? `그래픽카드: ${A.gpu.name} (${A.gpu.vram_gb}GB)` : A.gpu && A.gpu.torch ? "GPU 계산 엔진이 있지만 그래픽카드를 못 썼어요" : "그래픽카드 AI는 아직 설치 전이에요", ` · 영상 인코딩: ${A.encoder}`),
-        [["기본", A.parts.slice(0, 5)], ["추가", A.parts.slice(5)]].map(([t, ps]) => h("div", { class: "ailist" }, h("div", { class: "aisec" }, t), ps.map((p) => h("div", { class: "airow" },
+        h("div", { class: "aisum" }, h("b", {}, `자동 · ${A.parts.filter((p) => p.ok).length}/${A.parts.length}개 켜짐`),
+          h("small", {}, "설치된 건 저절로 켜져서 알아서 써요. 따로 고를 필요 없어요"),
+          h("button", { class: "btn xs gray", onclick: () => { detail = !detail; paintSheet(); } }, detail ? "접기" : "자세히")),
+        !detail ? null : [["기본", A.parts.slice(0, 5)], ["추가", A.parts.slice(5)]].map(([t, ps]) => h("div", { class: "ailist" }, h("div", { class: "aisec" }, t), ps.map((p) => h("div", { class: "airow" },
           h("span", { class: "aidot " + (p.ok ? "ok" : p.off ? "" : p.error ? "bad" : "") }),
           h("div", { class: "grow" }, h("b", {}, p.name), h("small", {}, p.error && !p.ok ? "설치 안 됨: " + p.error.slice(0, 80) : p.desc)),
           p.ok || p.off ? h("button", { class: "btn xs " + (p.off ? "gray" : ""), disabled: p.key === "gpu", onclick: async () => { try { A = Object.assign(await api("/api/ai/off", { part: p.key, off: !p.off }), { _log: A._log }); paintSheet(); } catch (e) { fail(e); } } }, p.off ? "꺼짐" : "켜짐")
             : h("small", { class: "muted" }, p.key === "scene" ? (size === "g" ? "약 4GB" : "약 2GB") : `약 ${p.gb}GB`))))),
-        A.parts.some((p) => p.key === "scene" && !p.ok) ? h("div", { class: "field", style: { marginTop: "10px" } }, h("label", {}, "활동 이름 맞히기 모델 크기"),
+        detail && A.parts.some((p) => p.key === "scene" && !p.ok) ? h("div", { class: "field", style: { marginTop: "10px" } }, h("label", {}, "활동 이름 맞히기 모델 크기"),
           h("div", { class: "seg" }, [["g", "가장 큼 (정확)"], ["so400m", "큼 (가벼움)"]].map(([v, l]) => h("button", { class: size === v ? "on" : "", onclick: () => { size = v; paintSheet(); } }, l)))) : null,
         A.parts.some((p) => !p.ok && !p.off) ? h("button", { class: "btn pri block", style: { marginTop: "12px" }, disabled: !!busy, onclick: () => confirmSheet("AI 기능 설치",
           `안 깔린 것만 받아요 (모두 약 ${totalGb.toFixed(1)}GB, 처음 한 번). 받는 곳: PyTorch·Hugging Face·Google 공식 배포처. 사진은 밖으로 나가지 않아요. 설치하는 동안에도 프로그램은 쓸 수 있어요.`, "설치 시작", install) },
