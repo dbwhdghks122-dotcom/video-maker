@@ -369,7 +369,7 @@ def api_update_check(q, b):
     r = updater.check(_upd_cfg(), VERSION)
     S.g["update_last"] = {"latest": r["latest"], "newer": r["newer"], "notes": r["notes"], "size": r["size"], "time": time.time()}
     S.save_global()
-    return {k: r[k] for k in ("latest", "newer", "notes", "size")}
+    return {k: r[k] for k in ("latest", "newer", "notes", "size", "files")}
 
 
 def _restart_soon():
@@ -389,8 +389,8 @@ def api_update_apply(q, b):
         if not info["newer"]:
             j["result"] = {"version": VERSION, "changed": 0, "restart": False, "msg": "이미 최신 버전이에요"}
             return
-        data = updater.download(cfg, info, lambda f, m: prog(0.05 + f * 0.6, m))
-        r = updater.apply(data, VERSION, lambda f, m: prog(0.7 + f * 0.28, m))
+        man, files = updater.download_files(cfg, info, lambda f, m: prog(0.05 + f * 0.6, m))
+        r = updater.apply_files(man, files, VERSION, lambda f, m: prog(0.7 + f * 0.28, m))
         j["result"] = r
         if r.get("restart"):
             prog(1.0, "다시 켜는 중이에요")

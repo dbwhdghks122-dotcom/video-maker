@@ -76,11 +76,33 @@ def _get(url, token="", accept="application/vnd.github+json", timeout=30):
         raise RuntimeError("인터넷에 연결되지 않았어요")
 
 
-def check(cfg, current):
-    """새 버전 확인 → {"latest", "newer", "notes", "size", "asset"}"""
+def _repo(cfg):
     repo = (cfg or {}).get("repo", "").strip().strip("/")
     if not repo or "/" not in repo:
         raise RuntimeError("먼저 저장소 이름을 넣어주세요 (예: 내아이디/video-maker)")
+    return repo
+
+
+def _raw(cfg, rel, branch="main"):
+    """저장소 main 브랜치의 파일 하나 (비공개면 열쇠로)"""
+    rel = urllib.request.quote(rel)
+    return _get(f"https://api.github.com/repos/{_repo(cfg)}/contents/{rel}?ref={branch}", cfg.get("token", ""),
+                accept="application/vnd.github.raw", timeout=120).read()
+
+
+def check(cfg, current):
+    """새 버전 확인. 저장소 main 브랜치의 manifest.json을 보고, 이 PC와 다른 파일만 셈."""
+    man = json.loads(_raw(cfg, "manifest.json").decode("utf-8"))
+    todo = diff(man)
+    sizes = man.get("sizes", {})
+    return {"latest": str(man.get("version", "")), "newer": vtuple(man.get("version")) > vtuple(current) and bool(todo),
+            "notes": (man.get("notes") or "")[:2000], "size": sum(sizes.get(r, 0) for r in todo), "files": len(todo),
+            "manifest": man, "mode": "branch"}
+
+
+def check_release(cfg, current):
+    """(예비) GitHub 릴리스에 update.zip을 올린 경우"""
+    repo = _repo(cfg)
     rel = json.load(_get(f"https://api.github.com/repos/{repo}/releases/latest", cfg.get("token", "")))
     tag = rel.get("tag_name", "")
     asset = next((a for a in rel.get("assets", []) if a.get("name") == "update.zip"), None)
@@ -88,6 +110,21 @@ def check(cfg, current):
         raise RuntimeError(f"릴리스 {tag}에 update.zip이 없어요")
     return {"latest": tag.lstrip("vV"), "newer": vtuple(tag) > vtuple(current), "notes": (rel.get("body") or "").strip()[:2000],
             "size": asset.get("size", 0), "asset": asset.get("url"), "public_url": asset.get("browser_download_url")}
+
+
+def download_files(cfg, info, progress=None):
+    """바뀐 파일만 하나씩 받아서 확인 → (manifest, {경로: 내용})"""
+    man = info["manifest"]
+    todo = diff(man)
+    files = {}
+    for i, rel in enumerate(todo):
+        b = _raw(cfg, _safe_rel(rel))
+        if sha(b) != man["files"][rel]:
+            raise RuntimeError(f"받은 파일이 손상됐어요: {rel}")
+        files[rel] = b
+        if progress:
+            progress((i + 1) / max(1, len(todo)), f"받는 중 {i + 1}/{len(todo)} · {rel}")
+    return man, files
 
 
 def download(cfg, info, progress=None):
@@ -128,6 +165,16 @@ def read_zip(data):
     return man, files
 
 
+def diff(man):
+    """이 PC 파일과 내용이 다른(또는 없는) 파일 목록"""
+    out = []
+    for rel, h in man.get("files", {}).items():
+        p = os.path.join(APP, _safe_rel(rel))
+        if not os.path.exists(p) or sha(p) != h:
+            out.append(rel)
+    return out
+
+
 def plan(man, files):
     """바꿀 파일, 새 파일, 받지 못했는데 다른 파일(전체 받기 필요) 계산"""
     change, add, missing = [], [], []
@@ -145,6 +192,10 @@ def plan(man, files):
 
 def apply(data, current, progress=None):
     man, files = read_zip(data)
+    return apply_files(man, files, current, progress)
+
+
+def apply_files(man, files, current, progress=None):
     if vtuple(man.get("min_version", "0")) > vtuple(current):
         raise RuntimeError(f"이 업데이트는 {man['min_version']} 이상에서만 돼요. 전체 설치 파일을 받아주세요")
     change, add, missing = plan(man, files)
@@ -257,7 +308,8 @@ def build(app_dir, out_zip, version, notes="", prev_manifest=None, min_version="
             rel = os.path.relpath(p, app_dir).replace("\\", "/")
             if os.path.splitext(f)[1].lower() in SHIP_EXT or f in ("requirements.txt",):
                 files[rel] = sha(p)
-    man = {"version": version, "notes": notes, "min_version": min_version, "files": files}
+    sizes = {rel: os.path.getsize(os.path.join(app_dir, rel)) for rel in files}
+    man = {"version": version, "notes": notes, "min_version": min_version, "files": files, "sizes": sizes}
     prev = (prev_manifest or {}).get("files", {})
     with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("manifest.json", json.dumps(man, ensure_ascii=False, indent=1))
