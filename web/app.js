@@ -396,6 +396,7 @@ async function viewPhotos(n) {
   const analyzing = j && !j.done && j.kind === "analyze";
   const head = ph("photos", "사진", st.analyzed ? `${st.photos + st.videos}장 · 사진을 눌러 크게 보고 골라요` : "3개월 치를 한 번에 올려주세요");
   const top = [head];
+  const nb = noticeBar(); if (nb) top.push(nb);
   if (S.up) top.push(uploadCard());
   else if (analyzing) top.push(analyzeCard(j));
   else top.push(uploadButtonCard());
@@ -562,7 +563,7 @@ function groupCard(g) {
   const tm = (x) => `${x.getHours() < 12 ? "오전" : "오후"} ${((x.getHours() + 11) % 12) + 1}:${String(x.getMinutes()).padStart(2, "0")}`;
   return h("div", { class: "group", onclick: () => groupSheet(g.id) },
     h("div", { class: "gh" }, h("div", { class: "gi" + (g.name ? "" : " none") }, `${d.getMonth() + 1}.${d.getDate()}`, h("small", {}, WD[d.getDay()])),
-      h("div", { class: "grow" }, h("div", { class: "gn" + (g.name ? "" : " auto") }, g.name || g.auto_name),
+      h("div", { class: "grow" }, h("div", { class: "gn" + (g.name ? "" : " auto") }, g.name || g.label || g.auto_name, g.ai_label ? h("span", { class: "aitag" }, " AI") : null),
         h("div", { class: "gm" }, `${tm(d)}~${tm(d2)} · ${g.count}장`, g.active < g.count ? ` · ${g.count - g.active}장 뺌` : "")),
       g.name ? null : h("span", { class: "badge acc namebtn" }, "이름 붙이기")),
     h("div", { class: "strip" }, strip));
@@ -971,6 +972,26 @@ async function viewStory(n) {
   setView(n, ...nodes);
 }
 /* 1년 모음: 분기 프로젝트들을 골라 활동마다 잘 나온 사진만 모아 새 프로젝트로 */
+/* ------------------------------------------------------------ 알림 한 줄 (새 버전 · AI 설치) — 하루 한 번 저절로 확인 */
+let UPN = null;
+async function autoCheckUpdate() {
+  const last = +LS.get("upchk") || 0;
+  if (Date.now() - last < 6 * 3600 * 1000) { try { UPN = JSON.parse(LS.get("upn") || "null"); } catch (e) {} return; }
+  try { const r = await api("/api/update/check", {}); LS.set("upchk", Date.now()); UPN = r.newer ? r : null; LS.set("upn", JSON.stringify(UPN)); if (UPN) rerender(); } catch (e) { LS.set("upchk", Date.now()); }
+}
+function noticeBar() {
+  const st = S.st || {};
+  if (UPN && UPN.newer && UPN.latest !== st.version)
+    return h("button", { class: "tipcard", onclick: () => sysSheet() }, h("span", { class: "ic" }, svg(ICON.sparkle)),
+      h("div", { class: "grow" }, h("b", {}, `새 버전 v${UPN.latest}이 있어요`), h("small", {}, "눌러서 업데이트 (1분이면 끝나요)")), h("span", { class: "badge acc" }, "업데이트"));
+  if (st.gpu_hint && !LS.get("gpuhint_off"))
+    return h("div", { class: "tipcard" }, h("span", { class: "ic" }, svg(ICON.sparkle)),
+      h("div", { class: "grow", onclick: () => sysSheet() }, h("b", {}, "그래픽카드가 있어요 · AI 기능 켜기"), h("small", {}, "버튼 한 번이면 알아서 설치하고, 다음부터 저절로 써요")),
+      h("button", { class: "icon-btn", "aria-label": "닫기", onclick: (e) => { e.stopPropagation(); LS.set("gpuhint_off", 1); rerender(); } }, svg(ICON.close)));
+  return null;
+}
+setTimeout(() => { if (typeof TOKEN !== "undefined" && TOKEN) autoCheckUpdate(); }, 4000);
+
 /* ------------------------------------------------------------ 업데이트 · AI 기능 */
 async function sysSheet() {
   let U = null, A = null, chk = null, busy = "", tick = null, test = null, err = "", sizes = null, size = "g", showCfg = false, detail = false;
@@ -994,7 +1015,7 @@ async function sysSheet() {
       try { const st = await api("/api/state"); if (st.version !== ver || Date.now() - t0 > 60000) { clearInterval(iv); toast(`v${st.version}(으)로 바꿨어요`); setTimeout(() => location.reload(), 600); } } catch (e) {}
     }, 2000);
   };
-  const check = async () => { busy = "확인 중"; paintSheet(); try { chk = await api("/api/update/check", {}); } catch (e) { fail(e); } busy = ""; paintSheet(); };
+  const check = async () => { busy = "확인 중"; paintSheet(); try { chk = await api("/api/update/check", {}); UPN = chk.newer ? chk : null; LS.set("upn", JSON.stringify(UPN)); LS.set("upchk", Date.now()); } catch (e) { chk = { err: easyErr(e.message) }; } busy = ""; paintSheet(); };
   const doUpdate = async () => {
     try { await api("/api/update/apply", {}); busy = "받는 중"; paintSheet();
       follow("app_update", (j) => { if (j.error) { fail(new Error(j.error)); busy = ""; paintSheet(); } else if (j.result && j.result.restart) waitRestart(U.version); else { toast((j.result && j.result.msg) || "이미 최신이에요"); busy = ""; paintSheet(); } });
@@ -1023,14 +1044,16 @@ async function sysSheet() {
         A._log && A._log.length ? h("pre", { class: "ailog" }, A._log.slice(-6).join("\n")) : null) : null,
       h("div", { class: "card" }, h("h3", {}, "프로그램 업데이트"),
         h("p", { class: "small muted", style: { margin: "4px 0 10px" } }, `지금 v${U.version}` + (U.repo ? ` · ${U.repo}` : " · 저장소를 아직 안 넣었어요")),
+        chk && chk.err ? h("div", { class: "upbox" }, h("b", {}, "확인하지 못했어요"), h("p", { class: "small" }, /열쇠|거절|찾지/.test(chk.err) ? "저장소가 비공개라서 열쇠가 필요해요. GitHub에서 저장소를 공개(Public)로 바꾸면 열쇠 없이 바로 돼요. (사진은 올라가지 않아요)" : chk.err)) :
         chk ? h("div", { class: "upbox" + (chk.newer ? " new" : "") }, h("b", {}, chk.newer ? `새 버전 v${chk.latest}` : "최신 버전이에요"),
           chk.newer && chk.notes ? h("p", { class: "small" }, chk.notes.slice(0, 400)) : null,
           chk.newer ? h("button", { class: "btn pri block", disabled: !!busy, onclick: doUpdate }, `지금 업데이트 (${Math.max(1, Math.round(chk.size / 1024))}KB)`) : null) : null,
         h("div", { class: "row wrap", style: { gap: "8px", marginTop: "10px" } },
-          h("button", { class: "btn sm", disabled: !!busy || !U.repo, onclick: check }, "업데이트 확인"),
-          h("button", { class: "btn sm gray", onclick: () => { showCfg = !showCfg; repo.value = U.repo || ""; paintSheet(); } }, "저장소 설정"),
-          h("button", { class: "btn sm gray", disabled: !!busy, onclick: () => zipIn.click() }, "패치 파일로"), zipIn,
-          U.backup ? h("button", { class: "btn sm gray", disabled: !!busy, onclick: () => confirmSheet("이전 버전으로", `v${U.backup.from}(으)로 되돌릴까요?`, "되돌리기", async () => { try { await api("/api/update/rollback", {}); waitRestart(U.version); } catch (e) { fail(e); } }) }, `v${U.backup.from}(으)로 되돌리기`) : null),
+          h("button", { class: "btn sm", disabled: !!busy || !U.repo, onclick: check }, "다시 확인"),
+          h("button", { class: "btn sm gray", onclick: () => { showCfg = !showCfg; repo.value = U.repo || ""; paintSheet(); } }, showCfg ? "고급 접기" : "고급"), zipIn),
+        showCfg ? h("div", { class: "row wrap", style: { gap: "8px", marginTop: "8px" } },
+          h("button", { class: "btn sm gray", disabled: !!busy, onclick: () => zipIn.click() }, "패치 파일로 업데이트"),
+          U.backup ? h("button", { class: "btn sm gray", disabled: !!busy, onclick: () => confirmSheet("이전 버전으로", `v${U.backup.from}(으)로 되돌릴까요?`, "되돌리기", async () => { try { await api("/api/update/rollback", {}); waitRestart(U.version); } catch (e) { fail(e); } }) }, `v${U.backup.from}(으)로 되돌리기`) : null) : null,
         showCfg ? h("div", { class: "field", style: { marginTop: "12px" } }, h("label", {}, "GitHub 저장소"), repo,
           h("label", { style: { marginTop: "8px" } }, "열쇠(토큰)" + (U.has_token ? " · 저장돼 있어요" : "")), tok,
           h("p", { class: "hint" }, "비공개 저장소면 GitHub에서 '읽기 전용' 열쇠를 한 번 만들어 넣어요. 사진은 올라가지 않아요."),
@@ -1057,7 +1080,7 @@ async function sysSheet() {
         test ? h("pre", { class: "ailog", style: { marginTop: "10px", userSelect: "text" } }, testText()) : null));
   };
   openSheet("업데이트 · AI 기능", body, { onClose: () => clearInterval(tick) });
-  load2();
+  load2().then(() => { if (U && U.repo && !chk) check(); });
   const st = await auxJob(); if (st && !st.done && ["ai_install", "app_update", "ai_test"].includes(st.kind)) follow(st.kind, () => load2());
 }
 async function yearSheet() {
@@ -1515,6 +1538,7 @@ function checklist(P) {
 const pickOn = (e) => { const b = e.currentTarget; [...b.parentNode.children].forEach((x) => x.classList.toggle("on", x === b)); };
 function viewStyle(n, head, seg, P, M) {
   const st = S.st.style;
+  const more = !!S.styleMore;
   const tabs = h("div", { class: "seg" }, [["intro", "오프닝"], ["slide", "사진"], ["credits", "친구들"], ["message", "마무리"]].map(([k, l]) =>
     h("button", { class: S.which === k ? "on" : "", onclick: (e) => { S.which = k; [...e.target.parentNode.children].forEach((b) => b.classList.toggle("on", b === e.target)); refreshPv(); } }, l)));
   const pv = h("div", { class: "card sticky" }, tabs, h("div", { class: "pv", style: { marginTop: "10px", aspectRatio: AR(st.aspect) } }, h("img", { id: "pvImg", alt: "" }), h("div", { class: "spin hidden", id: "pvSpin" })),
@@ -1540,7 +1564,9 @@ function viewStyle(n, head, seg, P, M) {
       h("div", { class: "field" }, h("label", {}, "반 이름"), txt("class_name", "예: 햇살반")),
       h("div", { class: "field", style: { marginBottom: "4px" } }, h("label", {}, "마무리 인사"), end), vars,
       h("p", { class: "hint" }, `{반} ${st.class_name || "햇살반"} · {계절} ${P && P.season ? P.season : "가을"} (사진 날짜로 자동) · {기간} ${P && P.period ? P.period : "2026. 9. ~ 11."}`)),
-    ["kids", "story"].includes(st.theme) ? h("div", { class: "card", id: "lookCard" }, h("h3", { style: { marginBottom: "10px" } }, "제목 이름표·활동 그림"),
+    h("button", { class: "card morebtn", onclick: () => { S.styleMore = !more; S.keepScroll = true; render(); } },
+      h("div", { class: "grow" }, h("b", {}, more ? "세부 설정 접기" : "세부 설정"), h("small", {}, "이름표 모양·활동 그림·화면 움직임·자막·글꼴 — 기본값 그대로도 충분해요")), h("span", { class: "chev" + (more ? " up" : "") }, "›")),
+    !more ? null : ["kids", "story"].includes(st.theme) ? h("div", { class: "card", id: "lookCard" }, h("h3", { style: { marginBottom: "10px" } }, "제목 이름표·활동 그림"),
       h("div", { class: "field" }, h("label", {}, "제목 모양"),
         h("div", { class: "chips scroll lchips" },
           h("button", { class: "lchip txt" + ((st.label_shape || "auto") === "auto" ? " on" : ""), onclick: (e) => { pickOn(e); setStyle("label_shape", "auto"); stale("plan", "groups"); } }, "활동마다 섞기"),
@@ -1551,7 +1577,7 @@ function viewStyle(n, head, seg, P, M) {
           h("i", { style: { background: c } }), l)))),
       tog("act_pics", "활동 그림 넣기", "활동 이름에 맞는 귀여운 그림 (고구마 캐기 → 고구마). 활동마다 바꾸기: 구성 탭에서 카드 누르기"),
       h("p", { class: "hint" }, "활동마다 따로 고르려면 '구성' 탭에서 활동 카드를 눌러요")) : null,
-    h("div", { class: "card" },
+    !more ? null : h("div", { class: "card" },
       tog("motion", "화면 살짝 움직이기", "끄면 사진이 딱 멈춰 있어요 (더 선명해요)", false),
       tog("chapters", "활동 이름 보여주기", "활동이 바뀔 때 왼쪽 위에 '가을 소풍 · 10월 7일'"),
       tog("months", "달 표지 넣기", "달이 바뀌는 곳에 '10월' 화면 (약 3초)"),
@@ -1561,7 +1587,7 @@ function viewStyle(n, head, seg, P, M) {
       tog("enhance", "사진 색 살짝 보정"),
       tog("videos", "동영상도 넣기", "짧게 (최대 5초쯤)"),
       tog("clip_sound", "동영상 원래 소리 살리기", "아이들 목소리·웃음이 들려요. 그동안 노래는 자동으로 작아져요")),
-    h("div", { class: "card" }, h("h3", { style: { marginBottom: "10px" } }, "글꼴"),
+    !more ? null : h("div", { class: "card" }, h("h3", { style: { marginBottom: "10px" } }, "글꼴"),
       h("div", { class: "field" }, h("label", {}, "제목"), fontSel(M, "title_font")), h("div", { class: "field", style: { marginBottom: 0 } }, h("label", {}, "자막"), fontSel(M, "body_font"))),
     h("button", { class: "btn pri block", style: { width: "100%", marginTop: "6px" }, onclick: () => { S.makeSeg = "make"; LS.set("mseg", "make"); window.scrollTo(0, 0); render(); } }, "다 꾸몄어요 → 영상 만들기"));
   if (setView(n, head, seg, h("div", { class: "wide2" }, pv, right))) refreshPv();
@@ -1624,8 +1650,9 @@ function jobBox(j) {
 }
 async function make(preview, from) {
   try {
-    await api("/api/render", from !== undefined ? { preview: true, from } : { preview });
-    toast(from !== undefined ? "이 화면부터 20초 미리보기를 만들어요" : preview ? "앞부분 미리보기를 만들어요" : "영상을 만들기 시작했어요");
+    const rr = await api("/api/render", from !== undefined ? { preview: true, from } : { preview });
+    if (rr && rr.auto_songs) { stale("songs", "plan"); toast(`노래를 안 골라서 받아둔 노래 ${rr.auto_songs}곡을 알아서 넣었어요 (노래 탭에서 바꿀 수 있어요)`, { ms: 5000 }); }
+    else toast(from !== undefined ? "이 화면부터 20초 미리보기를 만들어요" : preview ? "앞부분 미리보기를 만들어요" : "영상을 만들기 시작했어요");
     await refresh(); if (S.tab === "make") render(); poll();
   } catch (e) { fail(e); }
 }

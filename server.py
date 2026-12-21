@@ -9,7 +9,7 @@ WEB = os.path.join(APP, "web")
 DATA = core.DATA_DIR
 PROJ_DIR = os.path.join(DATA, "프로젝트")
 GLOBAL_P = os.path.join(DATA, "settings.json")
-VERSION = "4.4.1"
+VERSION = "4.5"
 DEFAULT_REPO = "dbwhdghks122-dotcom/video-maker"
 
 
@@ -251,6 +251,17 @@ def start_analyze():
                 except Exception as e:
                     print("이름 자동 채우기 실패:", repr(e)[:200])
                 S.touch()
+        if ai.ok("scene") and S.folder == folder:      # AI가 있으면 활동 이름도 바로 찾아둠 (자동)
+            try:
+                j["msg"] = "AI가 활동 이름 찾는 중"
+                G = groups.build(S.data, S.scene, S.pr)
+                gi = {g["id"]: [os.path.join(folder, it["path"]) for it in g["active"] if it["kind"] == "photo"] for g in G if not g["name"]}
+                if gi:
+                    r = ai.name_groups(folder, gi)
+                    S.pr.setdefault("ai_names", {}).update({gid: [n for n, _ in v] for gid, v in r.items()})
+                    S.save()
+            except Exception as e:
+                print("AI 활동 이름 실패:", repr(e)[:200])
         j["msg"] = "완료"
     run_job("analyze", job, "사진 분석")
 
@@ -479,7 +490,7 @@ def media_count():
 def api_state(q, b):
     out = {"version": VERSION, "folder": S.folder, "name": os.path.basename(S.folder) if S.folder else None,
            "analyzed": bool(S.data), "job": job_view("main"), "aux": job_view("aux"), "lan": f"http://{lan_ip()}:{S.port}", "lan_all": [f"http://{i}:{S.port}" for i in lan_ips()],
-           "rev": S.rev, "speed": S.g.get("speed", {}), "ai": {k: ai.ok(k) for k in ("scene", "faces", "caption", "speech")}, "sizes": S.g.get("mbps", {}), "in_project": bool(S.folder and os.path.normpath(S.folder).startswith(os.path.normpath(PROJ_DIR)))}
+           "rev": S.rev, "speed": S.g.get("speed", {}), "gpu_hint": gpu_hint(), "ai": {k: ai.ok(k) for k in ("scene", "faces", "caption", "speech")}, "sizes": S.g.get("mbps", {}), "in_project": bool(S.folder and os.path.normpath(S.folder).startswith(os.path.normpath(PROJ_DIR)))}
     if S.folder:
         out["style"] = S.pr["style"]
         out["files"] = media_count()
@@ -677,6 +688,42 @@ def _pic_sug(g):
 
 
 # ---------------------------------------------------------------- AI 기능
+_GPU_HINT = None
+
+
+def gpu_hint():
+    """NVIDIA 그래픽카드가 있는데 AI 기능을 아직 안 깔았으면 한 번 알려주기"""
+    global _GPU_HINT
+    if _GPU_HINT is None:
+        has = bool(shutil.which("nvidia-smi")) or os.path.exists(r"C:\Windows\System32\nvidia-smi.exe")
+        _GPU_HINT = has
+    return _GPU_HINT and not ai.ok("gpu", False) and not ai.ok("scene", False)
+
+
+def auto_songs():
+    """노래를 안 골랐으면: 추천 목록 중 이미 받아둔 노래 → 최근에 받은 노래 순으로 3곡 자동"""
+    lib = songs.library()
+    if not lib:
+        return 0
+    by_title = {m["title"]: m for m in lib}
+    pick = []
+    try:
+        for x in api_song_recommend({}, {}).get("flow", []):
+            m = by_title.get(x.get("title"))
+            if m and m["id"] not in pick:
+                pick.append(m["id"])
+    except Exception:
+        pass
+    for m in sorted(lib, key=lambda m: -(m.get("added") or 0)):
+        if len(pick) >= 3:
+            break
+        if m["id"] not in pick:
+            pick.append(m["id"])
+    S.pr["songs"] = [{"id": i, "start": 0.0} for i in pick[:3]]
+    S.save()
+    return len(S.pr["songs"])
+
+
 def api_ai_info(q, b):
     out = ai.summary()
     out["busy"] = bool(S.jobs.get("aux") and not S.jobs["aux"].get("done") and S.jobs["aux"].get("kind") in ("ai_install", "ai_test"))
@@ -1040,7 +1087,7 @@ def api_song_recommend(q, b):
     if not S.data:
         return {"flow": [], "by_group": [], "season": [], "season_name": ""}
     G = groups.build(S.data, S.scene, S.pr)
-    gl = [(g["name"], len(g["active"])) for g in G if g.get("name")]
+    gl = [(g["label"], len(g["active"])) for g in G if g.get("name") or g.get("ai_label")]
     cnt = {}
     for g in G:
         for it in g["active"]:
@@ -1253,6 +1300,9 @@ def api_render(q, b):
     preview = bool(b.get("preview"))
     pfrom = b.get("from")
     pfrom = int(pfrom) if (preview and pfrom is not None) else None
+    auto_n = 0
+    if S.folder and S.data and not S.pr.get("songs"):      # 노래를 안 골랐으면 알아서
+        auto_n = auto_songs()
     P = S.plan()
     if P.get("empty"):
         raise RuntimeError("사진을 먼저 올려주세요")
@@ -1295,7 +1345,7 @@ def api_render(q, b):
         r["preview"] = preview
         j["result"] = r
     run_job("preview" if preview else "render", job, "미리보기" if preview else "영상 만들기")
-    return {"ok": True}
+    return {"ok": True, "auto_songs": auto_n}
 
 
 def api_outputs(q, b):

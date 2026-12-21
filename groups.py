@@ -180,7 +180,9 @@ def build(data, scene, pr):
         days[g["start"][:10]] = days.get(g["start"][:10], 0) + 1
     for g in out:
         g["auto_name"] = default_name(g["items"], days[g["start"][:10]])
-        g["label"] = g["name"] or g["auto_name"]
+        ai_n = ((pr or {}).get("ai_names") or {}).get(g["id"]) or []
+        g["ai_label"] = bool(not g["name"] and ai_n)          # 이름을 안 붙였으면 AI가 사진 보고 찾은 이름으로
+        g["label"] = g["name"] or (ai_n[0] if ai_n else g["auto_name"])
     return out
 
 
