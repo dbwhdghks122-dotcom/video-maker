@@ -151,6 +151,9 @@ def build(data, scene, pr):
     for iid, it in items.items():
         if it["path"] in assign:
             gid_of[iid] = assign[it["path"]]
+    for iid, it in items.items():          # 프로젝트 기간 밖 사진은 '기간 밖' 칸으로 (지우지 않음)
+        if iid in gid_of and not core.in_range(pr, it):
+            del gid_of[iid]
     by = {}
     for iid, gid in gid_of.items():
         by.setdefault(gid, []).append(items[iid])
@@ -239,3 +242,8 @@ def reorder(groups, pr, gid, delta):
     if 0 <= j < len(ids):
         ids[k], ids[j] = ids[j], ids[k]
     pr["groups"]["order"] = ids
+
+
+def outside(data, pr):
+    """프로젝트 기간 밖이라 영상에서 빠진 사진·동영상 (찍은 날 순)"""
+    return sorted([it for it in data["items"] if not core.in_range(pr, it)], key=lambda it: it["date"])

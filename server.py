@@ -7,19 +7,28 @@ import core, groups, planner, render, songs, songdb, textkit, yearpack, pics, up
 APP = core.APP_DIR
 WEB = os.path.join(APP, "web")
 DATA = core.DATA_DIR
-PROJ_DIR = os.path.join(DATA, "프로젝트")
+DEFAULT_PROJ = os.path.join(DATA, "프로젝트")
+PROJ_DIR = DEFAULT_PROJ          # 새 프로젝트를 만드는 곳 (설정 '저장 위치'로 바꿀 수 있음)
 GLOBAL_P = os.path.join(DATA, "settings.json")
-VERSION = "4.5"
+VERSION = "4.6"
 DEFAULT_REPO = "dbwhdghks122-dotcom/video-maker"
 
 
 class State:
     def __init__(self):
-        os.makedirs(PROJ_DIR, exist_ok=True)
+        global PROJ_DIR
         try:
             self.g = json.load(open(GLOBAL_P, encoding="utf-8"))
         except Exception:
             self.g = {}
+        self.proj_missing = None
+        pd = self.g.get("proj_dir")
+        if pd:
+            if os.path.isdir(pd):
+                PROJ_DIR = os.path.normpath(pd)
+            else:                       # 외장하드가 빠져 있으면 기본 위치로 (설정은 그대로 둠)
+                self.proj_missing = pd
+        os.makedirs(PROJ_DIR, exist_ok=True)
         self.g.setdefault("token", secrets.token_hex(10))
         self.g.setdefault("recent", [])
         self.save_global()
@@ -100,14 +109,46 @@ class State:
             return self._plan[1]
 
     def upload_dir(self):
-        d = os.path.join(self.folder, "사진") if self.folder.startswith(PROJ_DIR) else self.folder
+        d = os.path.join(self.folder, "사진") if in_app(self.folder) else self.folder
         os.makedirs(d, exist_ok=True)
         return d
 
     def out_dir(self):
-        d = self.pr["style"].get("out_dir") or os.path.join(core.work_dir(self.folder), "완성")
+        d = self.pr["style"].get("out_dir")
+        g = self.g.get("out_dir")
+        if not d and g and os.path.isdir(g):        # 완성 영상 모으는 폴더 / 프로젝트 이름
+            d = os.path.join(g, os.path.basename(os.path.normpath(self.folder)))
+        if not d or not os.path.isdir(os.path.dirname(os.path.normpath(d)) or d):
+            d = os.path.join(core.work_dir(self.folder), "완성")
         os.makedirs(d, exist_ok=True)
         return d
+
+
+def _under(p, base):
+    try:
+        p, base = os.path.normcase(os.path.normpath(p)), os.path.normcase(os.path.normpath(base))
+    except Exception:
+        return False
+    return p == base or p.startswith(base.rstrip(os.sep) + os.sep)
+
+
+def proj_bases():
+    """프로젝트가 있을 수 있는 곳 (지금 위치 + 기본 위치 + 전에 쓰던 위치)"""
+    out = []
+    for b in [PROJ_DIR, DEFAULT_PROJ] + S.g.get("proj_bases", []):
+        b = os.path.normpath(b)
+        if b not in out:
+            out.append(b)
+    return out
+
+
+def in_app(p):
+    return bool(p) and any(_under(p, b) for b in proj_bases())
+
+
+def trash_dir(p):
+    base = next((b for b in proj_bases() if _under(p, b)), DEFAULT_PROJ)
+    return os.path.join(DATA, "휴지통") if os.path.normcase(base) == os.path.normcase(os.path.normpath(DEFAULT_PROJ)) else os.path.join(base, "휴지통")
 
 
 S = State()
@@ -463,7 +504,10 @@ def api_year_create(q, b):
 def projects_list():
     out = []
     seen = set()
-    cands = [os.path.join(PROJ_DIR, d) for d in os.listdir(PROJ_DIR)] if os.path.isdir(PROJ_DIR) else []
+    cands = []
+    for base in proj_bases():
+        if os.path.isdir(base):
+            cands += [os.path.join(base, d) for d in os.listdir(base) if d not in ("휴지통",) and not d.startswith(".")]
     cands += S.g.get("recent", [])
     for p in cands:
         p = os.path.normpath(p)
@@ -473,7 +517,7 @@ def projects_list():
         a = os.path.join(core.work_dir(p), "analysis.json")
         out.append({"path": p, "name": os.path.basename(p), "mtime": os.path.getmtime(a) if os.path.exists(a) else os.path.getmtime(p),
                     "current": bool(S.folder and os.path.normpath(S.folder) == p),
-                    "in_app": p.startswith(os.path.normpath(PROJ_DIR))})
+                    "in_app": in_app(p), "range": (core.load_project(p).get("range") if in_app(p) else None)})
     out.sort(key=lambda x: -x["mtime"])
     return out
 
@@ -496,13 +540,16 @@ def media_count():
 def api_state(q, b):
     out = {"version": VERSION, "folder": S.folder, "name": os.path.basename(S.folder) if S.folder else None,
            "analyzed": bool(S.data), "job": job_view("main"), "aux": job_view("aux"), "lan": f"http://{lan_ip()}:{S.port}", "lan_all": [f"http://{i}:{S.port}" for i in lan_ips()],
-           "rev": S.rev, "speed": S.g.get("speed", {}), "gpu_hint": gpu_hint(), "ai": {k: ai.ok(k) for k in ("scene", "faces", "caption", "speech")}, "sizes": S.g.get("mbps", {}), "in_project": bool(S.folder and os.path.normpath(S.folder).startswith(os.path.normpath(PROJ_DIR)))}
+           "rev": S.rev, "speed": S.g.get("speed", {}), "gpu_hint": gpu_hint(), "ai": {k: ai.ok(k) for k in ("scene", "faces", "caption", "speech")}, "sizes": S.g.get("mbps", {}), "in_project": in_app(S.folder), "proj_missing": S.proj_missing}
     if S.folder:
         out["style"] = S.pr["style"]
         out["files"] = media_count()
+        out["range"] = S.pr.get("range")
         if S.data:
-            out["photos"] = sum(1 for i in S.data["items"] if i["kind"] == "photo")
-            out["videos"] = sum(1 for i in S.data["items"] if i["kind"] == "video")
+            inr = [i for i in S.data["items"] if core.in_range(S.pr, i)]
+            out["photos"] = sum(1 for i in inr if i["kind"] == "photo")
+            out["videos"] = sum(1 for i in inr if i["kind"] == "video")
+            out["outside"] = len(S.data["items"]) - len(inr)
             out["new_files"] = max(0, out["files"] - len(S.data["items"]))
             out["kids"] = len(core.children(S.data, S.pr))
             out["songs"] = len(S.pr.get("songs", []))
@@ -513,10 +560,33 @@ def api_projects(q, b):
     return {"projects": projects_list(), "base": PROJ_DIR}
 
 
+def _clean_range(b):
+    a, z = (b.get("from") or "")[:10], (b.get("to") or "")[:10]
+    for v in (a, z):
+        if v:
+            datetime.date.fromisoformat(v)     # 날짜 모양 확인
+    if a and z and a > z:
+        a, z = z, a
+    return {"from": a, "to": z} if (a or z) else None
+
+
+def range_name(r):
+    """'2026 겨울 (11.1~12.31)' 처럼 기간으로 지은 이름"""
+    a = datetime.date.fromisoformat(r["from"]) if r.get("from") else None
+    z = datetime.date.fromisoformat(r["to"]) if r.get("to") else None
+    mid = a + (z - a) / 2 if a and z else (a or z)
+    m = mid.month
+    season = "봄" if 3 <= m <= 5 else "여름" if 6 <= m <= 8 else "가을" if 9 <= m <= 11 else "겨울"
+    f = lambda d: f"{d.month}.{d.day}" if d else ""
+    return f"{(a or z).year} {season} ({f(a)}~{f(z)})"
+
+
 def api_project_new(q, b):
-    name = songs.safe(b.get("name", "")).strip()
+    raw = (b.get("name") or "").strip()
+    name = songs.safe(raw).strip() if raw else ""
+    rng = _clean_range(b)
     if not name:
-        name = datetime.date.today().strftime("%Y년 %m월 영상")
+        name = range_name(rng) if rng else datetime.date.today().strftime("%Y년 %m월 영상")
     p = os.path.join(PROJ_DIR, name)
     k = 2
     while os.path.exists(p) and os.listdir(p):
@@ -524,6 +594,9 @@ def api_project_new(q, b):
         k += 1
     os.makedirs(os.path.join(p, "사진"), exist_ok=True)
     S.open(p)
+    if rng:
+        S.pr["range"] = rng
+        S.save()
     # 지난 프로젝트의 반 이름·명단·노래 설정을 이어받기
     prev = [x for x in projects_list() if x["path"] != os.path.normpath(p)]
     if prev:
@@ -555,6 +628,300 @@ def api_project_open(q, b):
         raise RuntimeError("폴더를 찾을 수 없어요")
     S.open(p)
     return api_state(q, b)
+
+
+# ---------------------------------------------------------------- 기간 (프로젝트에 찍은 날짜 범위)
+def api_project_range(q, b):
+    if not S.folder:
+        raise RuntimeError("먼저 프로젝트를 만들어주세요")
+    rng = None if b.get("clear") else _clean_range(b)
+    if rng:
+        S.pr["range"] = rng
+    else:
+        S.pr.pop("range", None)
+    S.save()
+    return api_state(q, b)
+
+
+# ---------------------------------------------------------------- 저장 위치 · PC 폴더 둘러보기 (폰에서도)
+def _free_gb(p):
+    try:
+        while p and not os.path.exists(p):
+            p = os.path.dirname(p)
+        return round(shutil.disk_usage(p).free / 1e9, 1)
+    except Exception:
+        return None
+
+
+def _places():
+    home = os.path.expanduser("~")
+    cand = [("바탕화면", os.path.join(home, "Desktop")), ("바탕화면 (OneDrive)", os.path.join(home, "OneDrive", "바탕 화면")),
+            ("바탕화면 (OneDrive)", os.path.join(home, "OneDrive", "Desktop")), ("문서", os.path.join(home, "Documents")),
+            ("사진", os.path.join(home, "Pictures")), ("다운로드", os.path.join(home, "Downloads")), ("영상 만들기 폴더", DATA)]
+    out, seen = [], set()
+    for label, p in cand:
+        if os.path.isdir(p) and os.path.normcase(p) not in seen:
+            seen.add(os.path.normcase(p))
+            out.append({"label": label, "path": p})
+    if sys.platform == "win32":
+        import string
+        for L in string.ascii_uppercase:
+            d = f"{L}:\\"
+            if os.path.exists(d):
+                out.append({"label": f"{L} 드라이브", "path": d, "drive": True, "free": _free_gb(d)})
+    else:
+        out.append({"label": "/", "path": "/", "drive": True, "free": _free_gb("/")})
+    return out
+
+
+HIDE_DIRS = {"$Recycle.Bin", "System Volume Information", "Recovery", "PerfLogs", "AppData", "Windows", "ProgramData",
+             "Program Files", "Program Files (x86)", core.WORK, "__pycache__", "node_modules"}
+
+
+def api_fs_list(q, b):
+    p = (b.get("path") or "").strip().strip('"')
+    if not p:
+        return {"path": "", "places": _places(), "dirs": [], "media": 0}
+    p = os.path.normpath(p)
+    if not os.path.isdir(p):
+        raise RuntimeError("폴더를 찾을 수 없어요")
+    dirs, media, n = [], 0, 0
+    try:
+        with os.scandir(p) as it:
+            for e in it:
+                n += 1
+                if n > 20000:
+                    break
+                try:
+                    if e.is_dir(follow_symlinks=False):
+                        if e.name.startswith((".", "$", "~")) or e.name in HIDE_DIRS:
+                            continue
+                        dirs.append({"name": e.name, "path": e.path})
+                    elif os.path.splitext(e.name)[1].lower() in core.PHOTO_EXTS | core.VIDEO_EXTS | {".heic", ".heif"}:
+                        media += 1
+                except OSError:
+                    pass
+    except PermissionError:
+        raise RuntimeError("이 폴더는 열 수 없어요 (권한)")
+    dirs.sort(key=lambda d: d["name"].lower())
+    parent = os.path.dirname(p)
+    return {"path": p, "name": os.path.basename(p) or p, "parent": parent if parent != p else "", "dirs": dirs[:800],
+            "media": media, "free": _free_gb(p)}
+
+
+def api_fs_mkdir(q, b):
+    base = os.path.normpath((b.get("path") or "").strip())
+    name = songs.safe(b.get("name", "")).strip()
+    if not name or not os.path.isdir(base):
+        raise RuntimeError("폴더 이름을 넣어주세요")
+    d = os.path.join(base, name)
+    os.makedirs(d, exist_ok=True)
+    return {"path": d}
+
+
+def _writable(d):
+    try:
+        os.makedirs(d, exist_ok=True)
+        t = os.path.join(d, ".쓰기확인.tmp")
+        open(t, "w").close()
+        os.remove(t)
+        return True
+    except Exception:
+        return False
+
+
+def _dir_mb(p):
+    tot = 0
+    for root, ds, fs in os.walk(p):
+        for f in fs:
+            try:
+                tot += os.path.getsize(os.path.join(root, f))
+            except OSError:
+                pass
+    return round(tot / 1e6)
+
+
+def api_storage(q, b):
+    g = S.g.get("out_dir") or ""
+    out = {"proj_dir": PROJ_DIR, "default_proj": DEFAULT_PROJ, "is_default": os.path.normcase(PROJ_DIR) == os.path.normcase(os.path.normpath(DEFAULT_PROJ)),
+           "proj_missing": S.proj_missing, "free_proj": _free_gb(PROJ_DIR),
+           "out_dir": g, "out_missing": bool(g and not os.path.isdir(g)), "free_out": _free_gb(g) if g else None,
+           "cur_out": S.out_dir() if S.folder else None}
+    if b.get("sizes"):
+        out["projects"] = [{"name": x["name"], "path": x["path"], "mb": _dir_mb(x["path"]), "here": _under(x["path"], PROJ_DIR)}
+                           for x in projects_list() if x["in_app"]]
+    return out
+
+
+def api_storage_set(q, b):
+    global PROJ_DIR
+    kind, p = b.get("kind"), (b.get("path") or "").strip().strip('"')
+    if kind == "out":
+        if p and not _writable(p):
+            raise RuntimeError("이 폴더에는 저장할 수 없어요")
+        S.g["out_dir"] = os.path.normpath(p) if p else ""
+    elif kind == "proj":
+        p = os.path.normpath(p) if p else DEFAULT_PROJ
+        if os.path.dirname(p) == p:
+            raise RuntimeError("드라이브 바로 아래 말고, 폴더를 하나 만들어서 골라주세요")
+        if _under(p, core.APP_DIR):
+            raise RuntimeError("프로그램 폴더 안에는 저장할 수 없어요 (업데이트할 때 지워질 수 있어요)")
+        if not _writable(p):
+            raise RuntimeError("이 폴더에는 저장할 수 없어요")
+        old = PROJ_DIR
+        bases = [x for x in S.g.get("proj_bases", []) if os.path.normcase(x) != os.path.normcase(p)]
+        if os.path.normcase(old) != os.path.normcase(p) and old not in bases:
+            bases.append(old)              # 전에 쓰던 위치의 프로젝트도 목록에 계속 보이게
+        S.g["proj_bases"] = bases[-6:]
+        S.g["proj_dir"] = "" if os.path.normcase(p) == os.path.normcase(os.path.normpath(DEFAULT_PROJ)) else p
+        PROJ_DIR = p
+        S.proj_missing = None
+    else:
+        raise RuntimeError("잘못된 요청이에요")
+    S.save_global()
+    return api_storage(q, {})
+
+
+def api_storage_move(q, b):
+    """다른 위치에 있는 프로젝트들을 지금 저장 위치로 옮기기 (원본 폴더째)"""
+    paths = [os.path.normpath(x) for x in (b.get("paths") or [])]
+    paths = [x for x in paths if in_app(x) and os.path.isdir(x) and not _under(x, PROJ_DIR)]
+    if not paths:
+        raise RuntimeError("옮길 프로젝트가 없어요")
+    dest_base = PROJ_DIR
+
+    def job(j):
+        j["total"] = len(paths)
+        moved = []
+        for k, src in enumerate(paths):
+            if S.cancel_flags["main"]:
+                raise InterruptedError()
+            name = os.path.basename(src)
+            j["progress"], j["msg"] = k, f"{name} 옮기는 중"
+            dst = os.path.join(dest_base, name)
+            n = 2
+            while os.path.exists(dst):
+                dst = os.path.join(dest_base, f"{name} ({n})")
+                n += 1
+            cur = S.folder and os.path.normcase(os.path.normpath(S.folder)) == os.path.normcase(src)
+            if cur:
+                S.reset_pool()
+            shutil.move(src, dst)
+            S.g["recent"] = [dst if os.path.normcase(os.path.normpath(r)) == os.path.normcase(src) else r for r in S.g.get("recent", [])]
+            if cur:
+                S.open(dst)
+                if S.data:
+                    S.data["folder"] = dst
+            moved.append(dst)
+        S.save_global()
+        j["progress"] = len(paths)
+        j["result"] = {"moved": len(moved)}
+    run_job("move", job, "프로젝트 옮기기")
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- PC 폴더에서 기간 안 사진만 가져오기
+MEDIA_EXT = core.PHOTO_EXTS | core.VIDEO_EXTS | {".heic", ".heif"}
+
+
+def api_import_folder(q, b):
+    src = os.path.normpath((b.get("path") or "").strip().strip('"'))
+    if not S.folder:
+        raise RuntimeError("먼저 프로젝트를 만들어주세요")
+    if not os.path.isdir(src):
+        raise RuntimeError("폴더를 찾을 수 없어요")
+    if _under(src, S.folder):
+        raise RuntimeError("지금 프로젝트 폴더는 고를 수 없어요")
+    rng = S.pr.get("range") or {}
+    a, z = rng.get("from"), rng.get("to")
+    sub = b.get("sub", True)
+    dest = S.upload_dir()
+    work = core.work_dir(S.folder)
+
+    def job(j):
+        j["msg"] = "사진 찾는 중"
+        files = []
+        for root, ds, fs in os.walk(src):
+            ds[:] = [d for d in ds if not d.startswith((".", "$")) and d not in HIDE_DIRS and d != "휴지통"
+                     and not _under(os.path.join(root, d), S.folder) and not in_app(os.path.join(root, d))]   # 다른 프로젝트 사진은 빼기
+            files += [os.path.join(root, f) for f in fs if os.path.splitext(f)[1].lower() in MEDIA_EXT]
+            if not sub:
+                break
+        files.sort()
+        ip = os.path.join(work, "imports.json")
+        try:
+            done = json.load(open(ip, encoding="utf-8"))
+        except Exception:
+            done = {}
+        j["total"] = max(1, len(files))
+        got = skip_old = outside = linked = 0
+        for k, f in enumerate(files):
+            if S.cancel_flags["main"]:
+                break
+            j["progress"] = k
+            if k % 20 == 0:
+                j["msg"] = f"{k}/{len(files)} 확인 · {got}장 가져옴"
+            try:
+                st = os.stat(f)
+                key = f"{os.path.normcase(f)}|{st.st_size}"
+                if key in done:
+                    skip_old += 1
+                    continue
+                ok, d = core.date_in(f, a, z)
+                if not ok:
+                    outside += 1
+                    continue
+                base, ext = os.path.splitext(os.path.basename(f))
+                p = os.path.join(dest, base + ext.lower())
+                n = 2
+                while os.path.exists(p):
+                    if os.path.getsize(p) == st.st_size:     # 같은 사진이 이미 있음
+                        break
+                    p = os.path.join(dest, f"{base}_{n}{ext.lower()}")
+                    n += 1
+                if not os.path.exists(p):
+                    try:
+                        os.link(f, p)               # 같은 드라이브면 용량을 쓰지 않는 연결
+                        linked += 1
+                    except Exception:
+                        shutil.copy2(f, p)
+                    got += 1
+                done[key] = os.path.basename(p)
+            except Exception:
+                print(traceback.format_exc())
+        os.makedirs(work, exist_ok=True)
+        json.dump(done, open(ip, "w", encoding="utf-8"), ensure_ascii=False)
+        _mc["t"] = 0
+        j["progress"] = j["total"]
+        j["result"] = {"got": got, "outside": outside, "old": skip_old, "total": len(files), "linked": linked}
+        j["msg"] = f"{got}장 가져왔어요"
+        if got:
+            S.want_analyze = True
+        if S.cancel_flags["main"]:
+            raise InterruptedError()
+    run_job("import", job, "PC 폴더에서 가져오기")
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- 다 만든 프로젝트 정리 (작업용 파일만)
+TIDY = ["slide_cache", "cutout", "sr", "voice", "kidface", "미리보기.mp4"]
+
+
+def api_project_tidy(q, b):
+    if not S.folder:
+        raise RuntimeError("먼저 프로젝트를 열어주세요")
+    w = core.work_dir(S.folder)
+    paths = [os.path.join(w, x) for x in TIDY if os.path.exists(os.path.join(w, x))]
+    mb = sum(_dir_mb(x) if os.path.isdir(x) else round(os.path.getsize(x) / 1e6) for x in paths)
+    if b.get("dry"):
+        return {"mb": mb}
+    if busy("main"):
+        raise RuntimeError("영상 만들기가 끝난 뒤에 해주세요")
+    for x in paths:
+        shutil.rmtree(x, ignore_errors=True) if os.path.isdir(x) else os.remove(x)
+    S.stills = {}
+    S.touch()
+    return {"ok": True, "mb": mb}
 
 
 def api_pick(q, b):
@@ -660,7 +1027,7 @@ def item_view(it):
             "single": cfg.get("single"), "off": bool(cfg.get("off")), "caption": cfg.get("caption", ""),
             "focus": cfg.get("focus"), "w": it.get("w"), "h": it.get("h"),
             "card": bool(cfg.get("card", it.get("card", False))) if it["kind"] == "photo" else False,
-            "sound": cfg.get("sound") is not False if it["kind"] == "video" else None}
+            "sound": cfg.get("sound") is not False if it["kind"] == "video" else None, "keep": bool(cfg.get("keep"))}
 
 
 _LABEL_CACHE = {}
@@ -847,7 +1214,8 @@ def api_groups(q, b):
                         "suggest": groups.SEASONAL.get(int(g["start"][5:7]), []) if g.get("start") else [],
                         "deco": deco.get(g["id"], ""),
                         "items": [item_view(it) for it in g["items"]]} for g in G],
-            "presets": presets}
+            "presets": presets, "range": S.pr.get("range"),
+            "outside": [item_view(it) for it in groups.outside(S.data, S.pr)]}
 
 
 ACT_STORE = os.path.join(DATA, "activity_names.json")
@@ -927,7 +1295,7 @@ def api_item(q, b):
     cfgs = S.pr.setdefault("items", {})
     for p in paths:
         c = cfgs.setdefault(p, {})
-        for k in ("single", "off", "caption", "focus", "lay", "card", "sound"):
+        for k in ("single", "off", "caption", "focus", "lay", "card", "sound", "keep"):
             if k in b:
                 v = b[k]
                 if k == "focus" and v is not None:
@@ -1387,11 +1755,11 @@ def api_project_rename(q, b):
     old = S.folder
     if not name or not old:
         raise RuntimeError("이름을 입력해주세요")
-    if not os.path.normpath(old).startswith(os.path.normpath(PROJ_DIR)):
+    if not in_app(old):
         raise RuntimeError("PC 폴더로 연 프로젝트는 이름을 바꿀 수 없어요")
     if busy("main"):
         raise RuntimeError("분석이나 영상 만들기가 끝난 뒤에 바꿔주세요")
-    new = os.path.join(PROJ_DIR, name)
+    new = os.path.join(os.path.dirname(os.path.normpath(old)), name)
     if os.path.exists(new):
         raise RuntimeError("같은 이름의 프로젝트가 있어요")
     S.reset_pool()
@@ -1406,11 +1774,11 @@ def api_project_rename(q, b):
 
 def api_project_delete(q, b):
     p = os.path.normpath(b.get("path", ""))
-    if not p.startswith(os.path.normpath(PROJ_DIR)) or not os.path.isdir(p):
+    if not in_app(p) or not os.path.isdir(p):
         raise RuntimeError("앱에서 만든 프로젝트만 지울 수 있어요")
     if S.folder and os.path.normpath(S.folder) == p and busy("main"):
         raise RuntimeError("작업이 끝난 뒤에 지워주세요")
-    trash = os.path.join(DATA, "휴지통")
+    trash = trash_dir(p)
     os.makedirs(trash, exist_ok=True)
     shutil.move(p, os.path.join(trash, os.path.basename(p) + time.strftime("_%Y%m%d_%H%M%S")))
     S.g["recent"] = [r for r in S.g.get("recent", []) if os.path.normpath(r) != p]
@@ -1554,7 +1922,7 @@ def api_cleanup(q, b):
     if not S.data:
         return {"items": []}
     icfg = S.pr.get("items", {})
-    its = [it for it in S.data["items"] if it["kind"] == "photo" and not icfg.get(it["path"], {}).get("off")]
+    its = [it for it in S.data["items"] if it["kind"] == "photo" and not icfg.get(it["path"], {}).get("off") and core.in_range(S.pr, it)]
     if not its:
         return {"items": []}
     med = float(np.median([it["sharp"] for it in its]))
@@ -1638,7 +2006,10 @@ GET = {"/api/state": api_state, "/api/projects": api_projects, "/api/upload_inde
        "/api/plan": api_plan, "/api/songs": api_songs, "/api/meta": api_meta, "/api/outputs": api_outputs,
        "/api/kid_photos": api_kid_photos, "/api/songs/recommend": api_song_recommend, "/api/pics": api_pics,
        "/api/update/info": api_update_info, "/api/ai/info": api_ai_info}
-POST = {"/api/project/new": api_project_new, "/api/project/open": api_project_open, "/api/pick": api_pick,
+POST = {"/api/project/range": api_project_range, "/api/fs/list": api_fs_list, "/api/fs/mkdir": api_fs_mkdir,
+        "/api/storage": api_storage, "/api/storage/set": api_storage_set, "/api/storage/move": api_storage_move,
+        "/api/import_folder": api_import_folder, "/api/project/tidy": api_project_tidy,
+        "/api/project/new": api_project_new, "/api/project/open": api_project_open, "/api/pick": api_pick,
         "/api/analyze": api_analyze, "/api/cancel": api_cancel, "/api/group": api_group, "/api/item": api_item,
         "/api/names": api_names, "/api/face_toggle": api_face_toggle, "/api/roster": api_roster,
         "/api/songs/set": api_songs_set, "/api/songs/youtube": api_song_youtube, "/api/songs/search": api_song_search, "/api/year/preview": api_year_preview, "/api/year/create": api_year_create,

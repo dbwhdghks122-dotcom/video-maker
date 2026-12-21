@@ -134,6 +134,24 @@ def item_date(path):
     return datetime.datetime.fromtimestamp(os.path.getmtime(path)).isoformat()
 
 
+def in_range(pr, it):
+    """프로젝트 기간(pr["range"]) 안에 찍은 사진인지. 선생님이 '그래도 넣기'한 사진은 늘 안."""
+    r = (pr or {}).get("range") or {}
+    a, b = r.get("from"), r.get("to")
+    if not (a or b):
+        return True
+    if (pr.get("items", {}).get(it["path"]) or {}).get("keep"):
+        return True
+    d = (it.get("date") or "")[:10]
+    return (not a or d >= a) and (not b or d <= b)
+
+
+def date_in(path, a, b):
+    """파일 하나가 기간 안인지 (찍은 날 → 파일 이름 날짜 → 파일 날짜 순으로 판단)"""
+    d = item_date(path)[:10]
+    return (not a or d >= a) and (not b or d <= b), d
+
+
 def sharpness(bgr):
     g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     s = 512 / max(g.shape)

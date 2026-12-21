@@ -666,3 +666,52 @@ video { width: 100%; border-radius: 14px; background: #000; display: block; max-
 .morebtn small { display: block; color: var(--muted); font-size: 12.5px; margin-top: 2px; }
 .morebtn .chev { font-size: 22px; color: var(--muted); transform: rotate(90deg); transition: transform .2s; }
 .morebtn .chev.up { transform: rotate(-90deg); }
+
+/* ---------- 기간 달력 */
+.rangebox { margin: 2px 0 0; }
+.rangebox .rq { margin-bottom: 10px; }
+.rangebox .rq .chip { font-size: 13px; min-height: 32px; white-space: nowrap; }
+.cal-h { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.cal-h b { font-size: 15.5px; }
+.icon-btn.flip svg { transform: scaleX(-1); }
+.cal-w, .cal-g { display: grid; grid-template-columns: repeat(7, 1fr); }
+.cal-w span { text-align: center; font-size: 11.5px; color: var(--faint); padding: 4px 0; font-weight: 700; }
+.cal-w span:first-child { color: #e5484d99; } .cal-w span:last-child { color: #3b82f699; }
+.cd { position: relative; height: 42px; border: 0; background: transparent; cursor: pointer; padding: 0; font-size: 14.5px; font-weight: 600; color: var(--text); }
+.cd span { position: relative; z-index: 1; display: inline-grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; }
+.cd.sun span { color: #e5484d; } .cd.sat span { color: #3b82f6; }
+.cd.today span { box-shadow: inset 0 0 0 1.5px var(--line2); }
+.cd.in::before, .cd.a.span::before, .cd.z.span::before { content: ""; position: absolute; top: 4px; bottom: 4px; left: 0; right: 0; background: var(--acc-soft); }
+.cd.a.span::before { left: 50%; } .cd.z.span::before { right: 50%; }
+.cd.in span { color: var(--acc-ink); }
+.cd.a span, .cd.z span { background: var(--acc); color: #fff !important; box-shadow: none; }
+.cd em { position: absolute; z-index: 2; left: 50%; bottom: -1px; transform: translateX(-50%); font-style: normal; font-size: 9.5px; font-weight: 800; color: var(--ok); line-height: 1; }
+.cd.a em, .cd.z em { color: var(--acc-ink); }
+.cal-s { display: flex; align-items: center; gap: 8px; justify-content: space-between; margin-top: 8px; padding: 10px 12px; border-radius: var(--r-s); background: var(--bg2); font-size: 13px; color: var(--sub); min-height: 44px; }
+.cal-s b { color: var(--text); }
+.rangechip { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; border: 0; cursor: pointer; background: var(--card); box-shadow: var(--sh); border-radius: var(--r); padding: 12px 14px; margin-bottom: 12px; }
+.rangechip > svg { width: 22px; height: 22px; color: var(--acc); flex: none; }
+.rangechip b { display: block; font-size: 14.5px; }
+.rangechip small { color: var(--sub); font-size: 12.5px; }
+.rangechip.none { background: var(--acc-soft); box-shadow: none; }
+.tipcard.soft { background: var(--bg2); }
+.tipcard.soft .ic { color: var(--sub); }
+.viewseg { margin: 18px 0 2px; }
+.emptydays .chip.ed { min-height: 28px; font-size: 12.5px; padding: 0 10px; background: var(--warn-soft); color: var(--warn); cursor: default; }
+.oday { margin-bottom: 14px; }
+.oday .oh { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; font-size: 14px; }
+.ogrid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+.oimg { position: relative; padding: 0; border: 0; aspect-ratio: 1; border-radius: 8px; overflow: hidden; cursor: pointer; background: var(--bg2); }
+.oimg img { width: 100%; height: 100%; object-fit: cover; opacity: .75; display: block; }
+.oimg .plus { position: absolute; right: 4px; bottom: 4px; width: 22px; height: 22px; border-radius: 50%; background: var(--acc); color: #fff; font-weight: 800; display: grid; place-items: center; font-size: 15px; }
+.oimg .vid { position: absolute; left: 5px; top: 4px; color: #fff; font-size: 11px; text-shadow: 0 1px 3px rgba(0,0,0,.6); }
+
+/* ---------- 폴더 고르기 · 저장 위치 */
+.fpath { display: flex; align-items: center; gap: 6px; padding: 4px 0 6px; }
+.fpath b { display: block; font-size: 15px; }
+.fpath small, .fbox small { display: block; color: var(--sub); font-size: 12px; word-break: break-all; }
+.menu.flist { max-height: 46vh; overflow-y: auto; }
+.sticky-act { position: sticky; bottom: 0; padding: 12px 0 4px; background: linear-gradient(transparent, var(--card) 30%); }
+.fbox { display: flex; align-items: center; gap: 10px; padding: 12px; border-radius: var(--r-s); background: var(--bg2); }
+.fbox > svg { width: 22px; height: 22px; color: var(--acc); flex: none; }
+.fbox b { display: block; font-size: 14.5px; }

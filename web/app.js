@@ -42,6 +42,7 @@ const ICON = {
   qr: '<path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 14h2v2h-2zM14 18h2v2h-2zM18 18h2v2h-2z" fill="currentColor"/>',
   folder: P_("M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"), check: P_("M5 12.5l4.5 4.5L19 7.5", 2.6),
   select: '<circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/>' + P_("M8 12.3l2.8 2.8L16 9.6", 2.2),
+  cal: '<rect x="3.5" y="5" width="17" height="15.5" rx="3" fill="none" stroke="currentColor" stroke-width="2"/>' + P_("M3.5 10h17M8 3v4M16 3v4", 2),
   sparkle: P_("M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6"),
 };
 const TABS = [["photos", "사진"], ["kids", "아이"], ["story", "구성"], ["music", "노래"], ["make", "완성"]];
@@ -302,7 +303,12 @@ async function projectSheet() {
   try { list = (await api("/api/projects")).projects; } catch (e) {}
   const name = h("input", { class: "input", placeholder: defaultName(), enterkeyhint: "done", onkeydown: (e) => { if (e.key === "Enter") create(); } });
   const after = (st) => { S.st = st; S.rev = st.rev; dropAll(); closeSheet(); };
-  const create = async () => { try { after(await api("/api/project/new", { name: name.value.trim() || defaultName() })); go("photos"); toast("새 영상을 시작했어요"); } catch (e) { fail(e); } };
+  const nr = { a: null, z: null };
+  const cal = rangeBox(nr, { onChange: (a, z) => { name.placeholder = a && z ? rangeName({ from: a, to: z }) : defaultName(); } });
+  const create = async () => {
+    if (nr.a && !nr.z) { toast("끝나는 날도 골라주세요"); return; }
+    const rg = nr.a && nr.z ? { from: nr.a, to: nr.z } : {};
+    try { after(await api("/api/project/new", { name: name.value.trim() || (rg.from ? rangeName(rg) : defaultName()), ...rg })); go("photos"); toast(rg.from ? `${rangeText(rg)} 사진으로 새 영상을 시작했어요` : "새 영상을 시작했어요"); } catch (e) { fail(e); } };
   const openP = async (p) => { try { after(await api("/api/project/open", { path: p.path })); render(); prefetch(); } catch (e) { fail(e); } };
   const cur = S.st && S.st.folder ? list.find((p) => p.current) : null;
   const rn = cur ? h("input", { class: "input", value: cur.name }) : null;
@@ -310,28 +316,213 @@ async function projectSheet() {
     cur ? h("div", { class: "card" }, h("h3", {}, "지금 프로젝트"),
       S.st.in_project ? h("div", { class: "row", style: { marginTop: "8px" } }, rn, h("button", { class: "btn", onclick: async () => {
         try { after(await api("/api/project/rename", { name: rn.value.trim() })); render(); toast("이름을 바꿨어요"); } catch (e) { fail(e); } } }, "바꾸기"))
-        : h("p", { class: "desc" }, cur.path)) : null,
-    h("div", { class: "card" }, h("h3", {}, "새 영상 만들기"), h("p", { class: "desc" }, "분기마다 하나씩 만들면 돼요. 반 이름·명단·스타일은 지난 영상에서 이어받아요."),
-      h("div", { class: "row" }, name, h("button", { class: "btn pri", onclick: create }, "만들기"))),
+        : h("p", { class: "desc" }, cur.path),
+      h("div", { class: "row wrap", style: { marginTop: "10px" } },
+        h("button", { class: "btn sm soft", onclick: rangeSheet }, S.st.range ? `기간 ${rangeText(S.st.range)} · 바꾸기` : "기간 정하기"),
+        h("button", { class: "btn sm ghost", onclick: tidyProject }, "작업 파일 정리"))) : null,
+    h("div", { class: "card" }, h("h3", {}, "새 영상 만들기"), h("p", { class: "desc" }, "사진 기간을 고르면 그 날짜에 찍은 사진만 들어가요. 반 이름·명단·스타일은 지난 영상에서 이어받아요."),
+      cal,
+      h("div", { class: "row", style: { marginTop: "12px" } }, name, h("button", { class: "btn pri", onclick: create }, "만들기"))),
     list.length ? h("div", { class: "card" }, h("h3", { style: { marginBottom: "6px" } }, "프로젝트 목록"),
       h("div", { class: "plist" }, list.map((p) => h("div", { class: "prow" + (p.current ? " cur" : "") },
-        h("button", { class: "grow", onclick: () => openP(p) }, h("b", {}, p.name), h("small", {}, (p.current ? "지금 여는 중 · " : "") + new Date(p.mtime * 1000).toLocaleDateString("ko-KR"))),
-        p.in_app ? h("button", { class: "icon-btn", "aria-label": "지우기", onclick: () => confirmSheet("프로젝트 지우기", `'${p.name}'을(를) 지울까요? 사진과 만든 영상도 함께 휴지통(문서\\성장영상메이커\\휴지통)으로 옮겨져요.`, "지우기", async () => {
+        h("button", { class: "grow", onclick: () => openP(p) }, h("b", {}, p.name), h("small", {}, (p.current ? "지금 여는 중 · " : "") + (p.range ? `사진 ${rangeText(p.range)} · ` : "") + new Date(p.mtime * 1000).toLocaleDateString("ko-KR"))),
+        p.in_app ? h("button", { class: "icon-btn", "aria-label": "지우기", onclick: () => confirmSheet("프로젝트 지우기", `'${p.name}'을(를) 지울까요? 사진과 만든 영상도 함께 휴지통 폴더로 옮겨져요. 완전히 지우려면 그 폴더에서 지우면 돼요.`, "지우기", async () => {
           try { await api("/api/project/delete", { path: p.path }); toast("지웠어요"); if (p.current) { await refresh(); dropAll(); render(); } projectSheet(); } catch (e) { fail(e); } }, true) },
           svg(ICON.trash)) : null)))) : null,
     h("div", { class: "menu" },
       h("button", { onclick: () => yearSheet() }, svg(ICON.make), "1년 모음 영상 만들기 (종업식용)"),
+      h("button", { onclick: () => storageSheet() }, svg(ICON.folder), "저장 위치 (프로젝트 · 완성 영상)"),
       h("button", { onclick: () => sysSheet() }, svg(ICON.sparkle), "업데이트 · AI 기능"),
       h("button", { onclick: () => { closeSheet(); setTimeout(() => Tour.restart(), 350); } }, svg(ICON.sparkle), "튜토리얼 다시 보기"),
       h("button", { onclick: helpSheet }, svg(ICON.help), "사용법 · 카톡으로 보내는 법"),
       !IS_PC() ? h("button", { onclick: qrSheet }, svg(ICON.qr), "다른 폰으로 열기 (QR)") : null,
-      IS_PC() ? h("button", { onclick: async () => { const r = await api("/api/pick", { kind: "folder" }); if (r.value) openP({ path: r.value }); } }, svg(ICON.folder), "PC에 있는 사진 폴더 열기") : null)));
+      h("button", { onclick: () => folderSheet({ title: "PC 사진 폴더를 그대로 열기", desc: "PC에 이미 정리해 둔 폴더를 복사하지 않고 그대로 프로젝트로 써요.", pickLabel: "이 폴더로 영상 만들기", onPick: (p) => openP({ path: p }) }) }, svg(ICON.folder), "PC 사진 폴더를 그대로 열기"))));
 }
 function defaultName() {
   const d = new Date(); const mo = d.getMonth() + 1;
   const season = mo >= 3 && mo <= 5 ? "봄" : mo >= 6 && mo <= 8 ? "여름" : mo >= 9 && mo <= 11 ? "가을" : "겨울";
   return `${d.getFullYear()} ${season}`;
 }
+/* ------------------------------------------------------------ 기간 (달력) */
+const p2 = (k) => String(k).padStart(2, "0");
+const ymd = (d) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+const pday = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
+const mdw = (s) => { const d = pday(s); return `${d.getMonth() + 1}월 ${d.getDate()}일 (${WD[d.getDay()]})`; };
+const md = (s) => { const d = pday(s); return `${d.getMonth() + 1}.${d.getDate()}`; };
+const addDays = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+const daysOf = (a, z) => Math.round((pday(z) - pday(a)) / 864e5) + 1;
+function seasonOf(d) {
+  const y = d.getFullYear(), m = d.getMonth() + 1;
+  if (m >= 3 && m <= 5) return [new Date(y, 2, 1), new Date(y, 5, 0)];
+  if (m >= 6 && m <= 8) return [new Date(y, 5, 1), new Date(y, 8, 0)];
+  if (m >= 9 && m <= 11) return [new Date(y, 8, 1), new Date(y, 11, 0)];
+  const y0 = m === 12 ? y : y - 1;
+  return [new Date(y0, 11, 1), new Date(y0 + 1, 2, 0)];
+}
+function rangeName(r) {
+  if (!r || !(r.from || r.to)) return defaultName();
+  const a = r.from ? pday(r.from) : null, z = r.to ? pday(r.to) : null;
+  const mid = a && z ? new Date((+a + +z) / 2) : (a || z), m = mid.getMonth() + 1;
+  const season = m >= 3 && m <= 5 ? "봄" : m >= 6 && m <= 8 ? "여름" : m >= 9 && m <= 11 ? "가을" : "겨울";
+  return `${(a || z).getFullYear()} ${season} (${r.from ? md(r.from) : ""}~${r.to ? md(r.to) : ""})`;
+}
+const rangeText = (r) => r && (r.from || r.to) ? `${r.from ? md(r.from) : "처음"} ~ ${r.to ? md(r.to) : "끝"}` : "";
+/* 달력: st = {a, z, view}. 시작일 → 끝일 순으로 누르고, 빠른 버튼도 있음. opt.dots = {날짜: 사진 수} */
+function rangeBox(st, opt = {}) {
+  const box = h("div", { class: "rangebox" });
+  const today = new Date();
+  if (!st.view) { const b = st.a ? pday(st.a) : today; st.view = new Date(b.getFullYear(), b.getMonth(), 1); }
+  const lastMonth = new Date(today.getFullYear(), today.getMonth() - 1, 1);
+  const [sa, sz] = seasonOf(today), [pa, pz] = seasonOf(addDays(sa, -1));
+  const quick = [
+    ["이번 달", () => [new Date(today.getFullYear(), today.getMonth(), 1), new Date(today.getFullYear(), today.getMonth() + 1, 0)]],
+    ["지난달", () => [lastMonth, new Date(lastMonth.getFullYear(), lastMonth.getMonth() + 1, 0)]],
+    ["최근 3개월", () => [new Date(today.getFullYear(), today.getMonth() - 2, 1), today]],
+    [`이번 계절 (${sa.getMonth() + 1}~${sz.getMonth() + 1}월)`, () => [sa, sz]],
+    [`지난 계절 (${pa.getMonth() + 1}~${pz.getMonth() + 1}월)`, () => [pa, pz]],
+  ];
+  const fire = () => opt.onChange && opt.onChange(st.a, st.z);
+  const pick = (s) => {
+    if (!st.a || st.z) { st.a = s; st.z = null; }
+    else if (s < st.a) { st.z = st.a; st.a = s; }
+    else st.z = s;
+    paint(); fire();
+  };
+  const paint = () => {
+    const y = st.view.getFullYear(), m = st.view.getMonth();
+    const first = new Date(y, m, 1), n = new Date(y, m + 1, 0).getDate(), td = ymd(today);
+    const cells = [];
+    for (let i = 0; i < first.getDay(); i++) cells.push(h("i"));
+    for (let d = 1; d <= n; d++) {
+      const dd = new Date(y, m, d), s = ymd(dd), wd = dd.getDay(), c = opt.dots ? opt.dots[s] || 0 : 0;
+      const inR = st.a && st.z && s > st.a && s < st.z;
+      cells.push(h("button", { class: "cd" + (inR ? " in" : "") + (s === st.a ? " a" : "") + (s === st.z ? " z" : "") + (st.a && st.z && st.a !== st.z ? " span" : "")
+        + (s === td ? " today" : "") + (wd === 0 ? " sun" : wd === 6 ? " sat" : ""), onclick: () => pick(s) }, h("span", {}, d), c ? h("em", {}, c > 99 ? "99+" : c) : null));
+    }
+    const sum = st.a && st.z ? h("span", {}, h("b", {}, `${mdw(st.a)} ~ ${mdw(st.z)}`), ` · ${daysOf(st.a, st.z)}일`)
+      : st.a ? h("span", {}, h("b", {}, mdw(st.a)), " ~ 끝나는 날을 눌러주세요") : h("span", {}, "시작하는 날과 끝나는 날을 차례로 눌러요");
+    box.replaceChildren(
+      h("div", { class: "chips scroll rq" }, quick.map(([l, f]) => h("button", { class: "chip", onclick: () => { const [a, z] = f(); st.a = ymd(a); st.z = ymd(z); st.view = new Date(a.getFullYear(), a.getMonth(), 1); paint(); fire(); } }, l))),
+      h("div", { class: "cal-h" }, h("button", { class: "icon-btn", "aria-label": "이전 달", onclick: () => { st.view = new Date(y, m - 1, 1); paint(); } }, svg(ICON.back)),
+        h("b", {}, `${y}년 ${m + 1}월`),
+        h("button", { class: "icon-btn flip", "aria-label": "다음 달", onclick: () => { st.view = new Date(y, m + 1, 1); paint(); } }, svg(ICON.back))),
+      h("div", { class: "cal-w" }, [..."일월화수목금토"].map((c) => h("span", {}, c))),
+      h("div", { class: "cal-g" }, cells),
+      h("div", { class: "cal-s" }, sum, st.a ? h("button", { class: "btn xs ghost", onclick: () => { st.a = st.z = null; paint(); fire(); } }, "지우기") : null));
+  };
+  paint();
+  return box;
+}
+/* 프로젝트 기간 바꾸기 (사진이 있는 날은 숫자로 보여줌) */
+async function rangeSheet() {
+  const r = S.st.range || {};
+  const st = { a: r.from || null, z: r.to || null };
+  let dots = null;
+  try {
+    const G = data("groups") || (await need("groups"))[0];
+    dots = {};
+    [...G.groups.flatMap((g) => g.items), ...(G.outside || [])].forEach((it) => { const k = it.date.slice(0, 10); dots[k] = (dots[k] || 0) + 1; });
+  } catch (e) {}
+  const save = async (clear) => {
+    if (!clear && !(st.a && st.z)) { toast("시작일과 끝일을 모두 골라주세요"); return; }
+    try { S.st = await api("/api/project/range", clear ? { clear: true } : { from: st.a, to: st.z }); stale("groups", "plan", "cleanup"); closeSheet(); render(); toast(clear ? "기간을 없앴어요. 올린 사진이 모두 들어가요" : `기간을 ${rangeText(S.st.range)}로 정했어요`); } catch (e) { fail(e); }
+  };
+  openSheet("사진 기간", h("div", {},
+    h("p", { class: "desc" }, "이 기간에 찍은 사진만 영상에 들어가요. 기간 밖 사진은 지우지 않고 '기간 밖' 칸에 모아둬요.", dots ? " 숫자는 그날 사진 수예요." : ""),
+    rangeBox(st, { dots }),
+    h("div", { class: "row", style: { marginTop: "12px" } }, r.from || r.to ? h("button", { class: "btn ghost", onclick: () => save(true) }, "기간 없애기") : null,
+      h("button", { class: "btn pri grow", onclick: () => save(false) }, "이 기간으로 정하기"))));
+}
+/* 기간 밖 사진: 눌러서 '그래도 넣기' */
+function outsideSheet() {
+  const body = () => {
+    const G = data("groups"); const out = (G && G.outside) || [];
+    if (!out.length) return h("p", { class: "desc" }, "기간 밖 사진이 없어요.");
+    const byDay = {};
+    out.forEach((it) => { (byDay[it.date.slice(0, 10)] = byDay[it.date.slice(0, 10)] || []).push(it); });
+    return h("div", {},
+      h("p", { class: "desc" }, `${rangeText(G.range)} 밖에 찍힌 사진이에요. 영상에는 안 들어가고, 지우지도 않았어요. 넣고 싶은 사진만 눌러 '그래도 넣기' 하세요.`),
+      h("button", { class: "btn soft", style: { width: "100%", marginBottom: "12px" }, onclick: () => keep(out) }, `${out.length}장 모두 넣기`),
+      Object.keys(byDay).sort().map((k) => h("div", { class: "oday" }, h("div", { class: "oh" }, h("b", {}, mdw(k)), h("button", { class: "btn xs ghost", onclick: () => keep(byDay[k]) }, "이날 모두 넣기")),
+        h("div", { class: "ogrid" }, byDay[k].map((it) => h("button", { class: "oimg", onclick: () => keep([it]) }, h("img", { src: media(it.thumb), loading: "lazy", alt: "" }), it.kind === "video" ? h("span", { class: "vid" }, "▶") : null, h("span", { class: "plus" }, "+")))))));
+  };
+  const keep = async (items) => {
+    try { await api("/api/item", { paths: items.map((x) => x.path), keep: true }); stale("groups", "plan", "cleanup"); await need("groups"); await refresh(); paintSheet(); S.dirty = true; toast(`${items.length}장을 넣었어요`); } catch (e) { fail(e); }
+  };
+  openSheet("기간 밖 사진", body);
+}
+
+/* ------------------------------------------------------------ PC 폴더 둘러보기 (폰에서도) */
+function folderSheet(o) {
+  let cur = o.start || "", L = null, err = null, mk = false;
+  const nm = h("input", { class: "input", placeholder: "새 폴더 이름" });
+  const load2 = async (p) => { try { L = await api("/api/fs/list", { path: p }); cur = L.path; err = null; } catch (e) { err = easyErr(e.message); } paintSheet(); };
+  const body = () => {
+    if (!L && !err) return h("p", { class: "desc" }, "불러오는 중…");
+    const top = [];
+    if (err) top.push(h("div", { class: "warnbox" }, err));
+    if (!L || !L.path) {
+      const pl = (L && L.places) || [];
+      return h("div", {}, ...top, o.desc ? h("p", { class: "desc" }, o.desc) : null,
+        h("div", { class: "menu" }, pl.map((x) => h("button", { onclick: () => load2(x.path) }, svg(ICON.folder), x.label, x.free != null ? h("small", { class: "muted", style: { marginLeft: "auto" } }, `남은 공간 ${x.free}GB`) : null))));
+    }
+    return h("div", {}, ...top,
+      h("div", { class: "fpath" }, h("button", { class: "icon-btn", "aria-label": "위로", onclick: () => load2(L.parent || "") }, svg(ICON.back)), h("div", { class: "grow" }, h("b", {}, L.name), h("small", {}, L.path))),
+      h("div", { class: "small muted", style: { margin: "2px 0 8px" } }, L.media ? `이 폴더에 사진·동영상 ${L.media}개` : "이 폴더에는 사진이 없어요", L.free != null ? ` · 남은 공간 ${L.free}GB` : ""),
+      h("div", { class: "menu flist" }, L.dirs.length ? L.dirs.map((d) => h("button", { onclick: () => load2(d.path) }, svg(ICON.folder), d.name)) : h("p", { class: "small muted", style: { padding: "8px 4px" } }, "안에 폴더가 없어요")),
+      o.mkdir ? (mk ? h("div", { class: "row", style: { marginTop: "10px" } }, nm, h("button", { class: "btn", onclick: async () => { try { const r = await api("/api/fs/mkdir", { path: L.path, name: nm.value.trim() }); nm.value = ""; mk = false; load2(r.path); } catch (e) { fail(e); } } }, "만들기"))
+        : h("button", { class: "btn sm ghost", style: { marginTop: "8px" }, onclick: () => { mk = true; paintSheet(); setTimeout(() => nm.focus(), 50); } }, "+ 새 폴더")) : null,
+      h("div", { class: "sticky-act" }, h("button", { class: "btn pri big", style: { width: "100%" }, onclick: () => { history.back(); setTimeout(() => o.onPick(L.path, L), 260); } }, o.pickLabel || "이 폴더 고르기")));
+  };
+  openSheet(o.title || "폴더 고르기", body);
+  load2(cur);
+}
+function importFolder() {
+  const r = S.st.range;
+  folderSheet({ title: "PC 폴더에서 가져오기", desc: r ? `고른 폴더(안쪽 폴더까지)에서 ${rangeText(r)}에 찍은 사진·동영상만 가져와요. 원본은 그대로 둬요.` : "고른 폴더(안쪽 폴더까지)의 사진·동영상을 가져와요. 원본은 그대로 둬요. 기간을 정해두면 그 기간 사진만 가져와요.",
+    pickLabel: r ? `여기서 ${rangeText(r)} 사진 가져오기` : "이 폴더 사진 가져오기",
+    onPick: async (p) => { try { await api("/api/import_folder", { path: p }); toast("사진을 찾아서 가져오는 중이에요"); await refresh(); render(); poll(); } catch (e) { fail(e); } } });
+}
+
+/* ------------------------------------------------------------ 저장 위치 */
+async function storageSheet() {
+  let I = null;
+  const load2 = async (sizes) => { try { I = await api("/api/storage", sizes ? { sizes: true } : {}); } catch (e) { fail(e); } paintSheet(); };
+  const set = async (kind, path) => { try { I = await api("/api/storage/set", { kind, path }); toast(kind === "out" ? (path ? "완성 영상을 여기에 모을게요" : "완성 영상은 프로젝트 안에 저장해요") : "새 프로젝트를 여기에 만들게요"); await refresh(); load2(true); } catch (e) { fail(e); } };
+  const body = () => {
+    if (!I) return h("p", { class: "desc" }, "불러오는 중…");
+    const away = (I.projects || []).filter((p) => !p.here);
+    return h("div", {},
+      I.proj_missing ? h("div", { class: "warnbox" }, `저장 위치(${I.proj_missing})를 찾을 수 없어서 기본 위치를 쓰고 있어요. 외장하드가 연결돼 있는지 확인해주세요.`) : null,
+      h("div", { class: "card flat" }, h("h3", {}, "프로젝트 저장 위치"), h("p", { class: "desc" }, "새로 만드는 프로젝트(사진 · 작업 파일)가 여기에 생겨요."),
+        h("div", { class: "fbox" }, svg(ICON.folder), h("div", { class: "grow" }, h("b", {}, I.is_default ? "기본 위치 (문서)" : I.proj_dir.split(/[\\/]/).filter(Boolean).pop()), h("small", {}, I.proj_dir)),
+          I.free_proj != null ? h("span", { class: "badge" + (I.free_proj < 10 ? " warn" : "") }, `${I.free_proj}GB 남음`) : null),
+        h("div", { class: "row", style: { marginTop: "10px" } },
+          h("button", { class: "btn soft grow", onclick: () => folderSheet({ title: "프로젝트 저장 위치", mkdir: true, desc: "큰 드라이브(예: D)를 고르고, 안에 폴더를 하나 만들어 고르면 좋아요.", pickLabel: "여기에 저장하기", onPick: (p) => set("proj", p) }) }, "바꾸기"),
+          I.is_default ? null : h("button", { class: "btn ghost", onclick: () => set("proj", "") }, "기본으로"))),
+      away.length ? h("div", { class: "card flat" }, h("h3", {}, "다른 위치에 있는 프로젝트"), h("p", { class: "desc" }, "전 위치에 있는 프로젝트도 목록에는 그대로 보여요. 한곳에 모으려면 옮기세요."),
+        away.map((p) => h("div", { class: "row", style: { padding: "6px 0" } }, h("span", { class: "grow" }, p.name), h("small", { class: "muted" }, `${p.mb >= 1000 ? (p.mb / 1000).toFixed(1) + "GB" : p.mb + "MB"}`))),
+        h("button", { class: "btn soft", style: { width: "100%", marginTop: "8px" }, onclick: () => confirmSheet("프로젝트 옮기기", `${away.length}개 프로젝트를 '${I.proj_dir}'로 옮길까요? 드라이브가 다르면 시간이 걸려요.`, "옮기기", async () => {
+          try { await api("/api/storage/move", { paths: away.map((p) => p.path) }); toast("옮기는 중이에요. 끝나면 알려드릴게요"); poll(); closeSheet(); } catch (e) { fail(e); } }) }, "지금 위치로 모두 옮기기")) : null,
+      h("div", { class: "card flat" }, h("h3", {}, "완성 영상 저장 위치"), h("p", { class: "desc" }, I.out_dir ? "완성 영상이 이 폴더 안 '프로젝트 이름' 폴더에 모여요." : "지금은 각 프로젝트 안 '완성' 폴더에 저장해요. 바탕화면처럼 찾기 쉬운 곳으로 바꿀 수 있어요."),
+        I.out_missing ? h("div", { class: "warnbox" }, "이 폴더를 찾을 수 없어서 프로젝트 안 '완성' 폴더에 저장하고 있어요.") : null,
+        h("div", { class: "fbox" }, svg(ICON.folder), h("div", { class: "grow" }, h("b", {}, I.out_dir ? I.out_dir.split(/[\\/]/).filter(Boolean).pop() : "프로젝트 안 '완성' 폴더"), h("small", {}, I.out_dir || I.cur_out || "")),
+          I.free_out != null ? h("span", { class: "badge" }, `${I.free_out}GB 남음`) : null),
+        h("div", { class: "row", style: { marginTop: "10px" } },
+          h("button", { class: "btn soft grow", onclick: () => folderSheet({ title: "완성 영상 저장 위치", mkdir: true, pickLabel: "여기에 모으기", onPick: (p) => set("out", p) }) }, "바꾸기"),
+          I.out_dir ? h("button", { class: "btn ghost", onclick: () => set("out", "") }, "기본으로") : null)));
+  };
+  openSheet("저장 위치", body);
+  load2(true);
+}
+async function tidyProject() {
+  let r;
+  try { r = await api("/api/project/tidy", { dry: true }); } catch (e) { return fail(e); }
+  if (!r.mb) { toast("정리할 작업 파일이 없어요"); return; }
+  confirmSheet("작업 파일 정리", `미리보기 · 화면 캐시 같은 작업용 파일 ${r.mb}MB를 지워요. 사진, 완성 영상, 고른 내용은 그대로예요. 다시 만들 때는 조금 더 걸려요.`, "정리하기", async () => {
+    try { const x = await api("/api/project/tidy", {}); toast(`${x.mb}MB 정리했어요`); } catch (e) { fail(e); } });
+}
+
 function helpSheet() {
   openSheet("사용법", h("div", { class: "help" },
     h("h4", {}, "카카오톡으로 보내기"),
@@ -393,10 +584,13 @@ async function viewPhotos(n) {
     return;
   }
   const j = st.job;
-  const analyzing = j && !j.done && j.kind === "analyze";
-  const head = ph("photos", "사진", st.analyzed ? `${st.photos + st.videos}장 · 사진을 눌러 크게 보고 골라요` : "3개월 치를 한 번에 올려주세요");
+  const analyzing = j && !j.done && (j.kind === "analyze" || j.kind === "import");
+  const head = ph("photos", "사진", st.analyzed ? `${st.photos + st.videos}장 · 사진을 눌러 크게 보고 골라요` : st.range ? `${rangeText(st.range)}에 찍은 사진을 올려주세요` : "3개월 치를 한 번에 올려주세요");
   const top = [head];
   const nb = noticeBar(); if (nb) top.push(nb);
+  top.push(h("button", { class: "rangechip" + (st.range ? "" : " none"), onclick: rangeSheet }, svg(ICON.cal),
+    h("span", { class: "grow" }, st.range ? h("b", {}, `${mdw(st.range.from)} ~ ${mdw(st.range.to)}`) : h("b", {}, "사진 기간 정하기"),
+      h("small", {}, st.range ? `${daysOf(st.range.from, st.range.to)}일 · 이 기간에 찍은 사진만 들어가요` : "고르면 그 날짜에 찍은 사진만 들어가요")), h("span", { class: "badge" }, "바꾸기")));
   if (S.up) top.push(uploadCard());
   else if (analyzing) top.push(analyzeCard(j));
   else top.push(uploadButtonCard());
@@ -412,6 +606,9 @@ async function viewPhotos(n) {
   const groups = G.groups;
   const named = groups.filter((g) => g.name).length;
   const offN = groups.reduce((a, g) => a + (g.count - g.active), 0);
+  const outN = (G.outside || []).length;
+  if (outN) top.push(h("button", { class: "tipcard soft", onclick: outsideSheet }, h("span", { class: "ic" }, svg(ICON.off)),
+    h("div", { class: "grow" }, h("b", {}, `기간 밖 사진 ${outN}장`), h("small", {}, "영상에는 안 들어가요 · 눌러서 그래도 넣을 수 있어요")), h("span", { class: "badge" }, "보기")));
   const nodes = [...top, h("div", { class: "card" }, h("div", { class: "stats" },
     stat("사진", st.photos + st.videos, "장"), stat("활동", groups.length, "개"), stat("이름 붙임", named, `/${groups.length}`)),
     offN ? h("p", { class: "hint" }, `영상에서 뺀 사진 ${offN}장 · 활동을 열면 회색으로 보여요`) : null)];
@@ -428,8 +625,14 @@ async function viewPhotos(n) {
       h("span", { class: "ic" }, svg(ICON.sparkle)), h("div", { class: "grow" }, h("b", {}, hasAi ? "AI 활동 이름 다시 찾기" : "AI로 활동 이름 찾기"),
         h("small", {}, hasAi ? "활동을 누르면 'AI 추천' 이름이 맨 위에 있어요" : "사진을 보고 '고구마 캐기' 같은 이름을 추천해요")), h("span", { class: "badge acc" }, "AI")));
   }
-  nodes.push(h("div", { class: "sec-title" }, h("h2", {}, "활동별 사진"), h("span", {}, named < groups.length ? "이름을 붙이면 영상에 장면 제목으로 나와요" : "눌러서 사진 고르기")));
-  groups.forEach((g) => nodes.push(groupCard(g)));
+  const byDate = LS.get("photo_view") === "date";
+  nodes.push(h("div", { class: "seg viewseg" }, h("button", { class: byDate ? "" : "on", onclick: () => { LS.set("photo_view", ""); rerender(); } }, "활동별"),
+    h("button", { class: byDate ? "on" : "", onclick: () => { LS.set("photo_view", "date"); rerender(); } }, "날짜별")));
+  if (byDate) nodes.push(...dateView(groups, st.range));
+  else {
+    nodes.push(h("div", { class: "sec-title" }, h("h2", {}, "활동별 사진"), h("span", {}, named < groups.length ? "이름을 붙이면 영상에 장면 제목으로 나와요" : "눌러서 사진 고르기")));
+    groups.forEach((g) => nodes.push(groupCard(g)));
+  }
   nodes.push(nextBtn("photos"));
   setView(n, ...nodes);
 }
@@ -443,6 +646,7 @@ function uploadButtonCard() {
     first ? h("h2", {}, "사진을 올려주세요") : h("div", { class: "card-h" }, h("h3", {}, "사진 더 올리기"), h("span", { class: "small muted" }, "이미 올린 사진은 건너뛰어요")),
     first ? h("p", {}, "갤러리에서 3개월 치 사진을 한꺼번에 고르세요.", h("br"), "올라가는 동안 PC가 바로 분석해요. 촬영 날짜는 그대로예요.") : null,
     h("label", { class: "btn " + (first ? "pri big" : "soft") + " filebtn", style: first ? null : { width: "100%" } }, svg(ICON.up), IS_PC() ? "사진 고르기" : "갤러리에서 고르기", inp),
+    h("button", { class: "btn " + (first ? "soft" : "ghost") + " sm", style: { width: "100%", marginTop: "8px" }, onclick: importFolder }, svg(ICON.folder), S.st.range ? `PC 폴더에서 ${rangeText(S.st.range)} 사진만 가져오기` : "PC 폴더에서 가져오기"),
     IS_PC() ? h("div", { class: "row", style: { marginTop: "10px", justifyContent: "center" } },
       h("button", { class: "btn sm ghost", onclick: () => api("/api/open_path", { path: S.st.folder }) }, "PC 폴더 열기 (직접 복사)"),
       h("button", { class: "btn sm ghost", onclick: analyze }, "다시 분석")) : null);
@@ -460,10 +664,10 @@ function uploadCard() {
 function analyzeCard(j) {
   const pct = jobPct(j);
   return h("div", { class: "card upcard", id: "ancard" },
-    h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "muted small" }, "PC가 얼굴과 장면을 분석하는 중"), h("div", { class: "big" }, pct + "%")),
+    h("div", { class: "row" }, h("div", { class: "grow" }, h("div", { class: "muted small" }, j.kind === "import" ? "PC 폴더에서 기간에 맞는 사진을 가져오는 중" : "PC가 얼굴과 장면을 분석하는 중"), h("div", { class: "big" }, pct + "%")),
       h("button", { class: "btn sm", onclick: () => api("/api/cancel", { slot: "main" }) }, "중지")),
     h("div", { class: "bar-p" }, h("i", { style: { width: pct + "%" } })),
-    h("div", { class: "small muted" }, j.msg && j.msg.length < 20 ? j.msg : `${j.progress} / ${j.total}`, j.eta != null ? ` · 약 ${fmtL(j.eta)} 남음` : ""));
+    h("div", { class: "small muted" }, j.msg && j.msg.length < 26 ? j.msg : `${j.progress} / ${j.total}`, j.eta != null ? ` · 약 ${fmtL(j.eta)} 남음` : ""));
 }
 
 /* 업로드 (폰에서 줄여서 · 촬영 날짜 · 화면 꺼짐 방지) */
@@ -533,8 +737,11 @@ async function uploadFiles(files) {
   keepAwake(true);
   render();
   const paint = () => { const c = $("#upcard"); if (c && S.up) c.replaceWith(uploadCard()); };
+  const R = S.st.range;
   const one = async (f) => {
-    const [date, small] = await Promise.all([exifDate(f), shrink(f)]);
+    const date0 = await exifDate(f);
+    if (R && date0 && (date0.slice(0, 10) < R.from || date0.slice(0, 10) > R.to)) { S.up.outside = (S.up.outside || 0) + 1; return true; }
+    const [date, small] = [date0, await shrink(f)];
     const name = small ? f.name.replace(/\.[^.]+$/, "") + ".jpg" : f.name;
     for (let a = 0; a < 3; a++) {
       try {
@@ -548,13 +755,45 @@ async function uploadFiles(files) {
   await Promise.all([worker(), worker(), worker(), worker()]);
   const res = S.up; S.up = null;
   keepAwake(false);
-  toast(res.cancel ? `${res.done}장 올리고 멈췄어요` : res.failed ? `${res.done - res.failed}장 올렸어요. ${res.failed}장은 실패해서 다시 골라주세요` : `${res.done}장 올렸어요. PC가 마무리 분석을 해요`, { bad: !!res.failed });
+  const sent = res.done - res.failed - (res.outside || 0), ot = res.outside ? ` · 기간 밖 ${res.outside}장은 안 올렸어요` : "";
+  toast(res.cancel ? `${sent}장 올리고 멈췄어요` : res.failed ? `${sent}장 올렸어요. ${res.failed}장은 실패해서 다시 골라주세요` : `${sent}장 올렸어요${ot}. PC가 마무리 분석을 해요`, { bad: !!res.failed, ms: res.outside ? 5000 : undefined });
   await refresh(); render(); poll();
 }
 async function analyze() {
   try { const r = await api("/api/analyze", {}); if (r.queued) toast("지금 하는 일이 끝나면 바로 분석할게요"); await refresh(); render(); poll(); } catch (e) { fail(e); }
 }
 
+/* 날짜별 보기 + 사진 없는 평일 */
+function dateView(groups, range) {
+  const all = groups.flatMap((g) => g.items.map((it) => ({ ...it, gid: g.id, gname: g.name, gnamed: !!g.name })));
+  const byDay = {};
+  all.forEach((it) => { const k = it.date.slice(0, 10); (byDay[k] = byDay[k] || []).push(it); });
+  const days = Object.keys(byDay).sort();
+  const out = [];
+  if (days.length) {
+    const a = range && range.from ? range.from : days[0], z0 = range && range.to ? range.to : days[days.length - 1];
+    const z = z0 > ymd(new Date()) ? ymd(new Date()) : z0;
+    const empty = [];
+    for (let d = pday(a); ymd(d) <= z; d = addDays(d, 1)) { const wd = d.getDay(); if (wd && wd < 6 && !byDay[ymd(d)]) empty.push(ymd(d)); }
+    if (empty.length) out.push(h("div", { class: "card emptydays" }, h("div", { class: "card-h" }, h("h3", {}, `사진 없는 평일 ${empty.length}일`), h("span", { class: "small muted" }, "빠뜨린 날이 있는지 확인해요")),
+      h("div", { class: "chips" }, empty.slice(0, 40).map((k) => h("span", { class: "chip ed" }, `${md(k)} ${WD[pday(k).getDay()]}`)), empty.length > 40 ? h("span", { class: "chip ed" }, `외 ${empty.length - 40}일`) : null),
+      h("p", { class: "hint", style: { marginTop: "8px" } }, "공휴일·방학이면 괜찮아요. 사진이 있으면 그날 사진을 더 올려주세요.")));
+  }
+  out.push(h("div", { class: "sec-title" }, h("h2", {}, "날짜별 사진"), h("span", {}, `${days.length}일 · 눌러서 크게 보기`)));
+  days.forEach((k) => {
+    const its = byDay[k].sort((x, y) => (x.date < y.date ? -1 : 1));
+    const acts = [...new Set(its.filter((it) => it.gnamed).map((it) => it.gname))];
+    const strip = its.slice(0, 7).map((it) => h("img", { src: media(it.thumb), loading: "lazy", decoding: "async", alt: "" }));
+    if (its.length > 7) strip.push(h("div", { class: "more" }, `+${its.length - 7}`));
+    const d = pday(k), off = its.filter((it) => it.off).length;
+    out.push(h("div", { class: "group", onclick: () => viewer(its, 0, {}) },
+      h("div", { class: "gh" }, h("div", { class: "gi" }, `${d.getMonth() + 1}.${d.getDate()}`, h("small", {}, WD[d.getDay()])),
+        h("div", { class: "grow" }, h("div", { class: "gn" }, mdw(k)),
+          h("div", { class: "gm" }, `${its.length}장`, acts.length ? ` · ${acts.slice(0, 2).join(", ")}${acts.length > 2 ? ` 외 ${acts.length - 2}` : ""}` : "", off ? ` · ${off}장 뺌` : ""))),
+      h("div", { class: "strip" }, strip)));
+  });
+  return out;
+}
 function groupCard(g) {
   const its = g.items;
   const strip = its.slice(0, 7).map((it) => h("img", { src: media(it.thumb), loading: "lazy", decoding: "async", alt: "" }));
@@ -981,6 +1220,9 @@ async function autoCheckUpdate() {
 }
 function noticeBar() {
   const st = S.st || {};
+  if (st.proj_missing)
+    return h("button", { class: "tipcard", onclick: storageSheet }, h("span", { class: "ic" }, svg(ICON.warn)),
+      h("div", { class: "grow" }, h("b", {}, "저장 위치를 찾을 수 없어요"), h("small", {}, "외장하드가 연결돼 있는지 확인해주세요. 지금은 기본 위치를 써요.")), h("span", { class: "badge warn" }, "확인"));
   if (UPN && UPN.newer && UPN.latest !== st.version)
     return h("button", { class: "tipcard", onclick: () => sysSheet() }, h("span", { class: "ic" }, svg(ICON.sparkle)),
       h("div", { class: "grow" }, h("b", {}, `새 버전 v${UPN.latest}이 있어요`), h("small", {}, "눌러서 업데이트 (1분이면 끝나요)")), h("span", { class: "badge acc" }, "업데이트"));
@@ -1683,7 +1925,7 @@ async function pollOnce() {
   paintChrome();
   if (run(r.job)) {
     const j = r.job;
-    if (S.tab === "photos" && j.kind === "analyze" && !S.up) { const c = $("#ancard"); if (c) c.replaceWith(analyzeCard(j)); else if (!editing()) render(); }
+    if (S.tab === "photos" && (j.kind === "analyze" || j.kind === "import") && !S.up) { const c = $("#ancard"); if (c) c.replaceWith(analyzeCard(j)); else if (!editing()) render(); }
     if (S.tab === "make" && S.makeSeg === "make" && (j.kind === "render" || j.kind === "preview")) { const b = $("#jobbox"); if (b) b.replaceWith(jobBox(j)); else if (!editing()) render(); }
   }
   if (run(r.aux) && S.tab === "music") { const c = $("#auxcard"); if (c) c.querySelector(".bar-p i").style.width = jobPct(r.aux) + "%"; else if (!editing()) render(); }
@@ -1696,6 +1938,8 @@ async function pollOnce() {
       else if (j.stopped) toast("중지했어요");
       else if (kind === "analyze") { const an = (j.result || {}).auto_names || []; toast(an.length ? `분석이 끝났어요. 지난번 얼굴로 아이 ${an.length}명 이름을 채웠어요` : "분석이 끝났어요. 활동 이름을 붙여보세요", { ms: 4000 }); staleAll(); prefetch(); }
       else if (kind === "ai_names") { toast(j.error ? easyErr(j.error) : "AI 추천 이름을 찾았어요. 활동을 눌러 보세요", { ms: 4000 }); stale("groups", "plan"); }
+      else if (kind === "import") { const x = j.result || {}; toast(x.got ? `${x.got}장 가져왔어요` + (x.outside ? ` · 기간 밖 ${x.outside}장은 두고 왔어요` : "") + (x.old ? ` · 이미 가져온 ${x.old}장 건너뜀` : "") : x.old ? "새로 가져올 사진이 없어요 (이미 다 가져왔어요)" : x.total ? `기간에 맞는 사진이 없어요 (${x.total}장 확인)` : "이 폴더에 사진이 없어요", { ms: 5000 }); staleAll(); }
+      else if (kind === "move") { toast(`프로젝트 ${(j.result || {}).moved || 0}개를 옮겼어요`); staleAll(); }
       else if (kind === "youtube") { toast(`'${(j.result || {}).title}' 받았어요`); stale("songs", "plan"); }
       else if (kind === "update") toast(`받기 기능 업데이트 완료 (${(j.result || {}).version || ""})`);
       else if (kind === "preview" && j.result) play(j.result.url, "미리보기");
