@@ -377,7 +377,13 @@ def api_update_config(q, b):
 
 
 def api_update_check(q, b):
-    r = updater.check(_upd_cfg(), VERSION)
+    if b.get("quiet"):           # 저절로 확인할 때는 조용히 (안 되면 그냥 넘어감)
+        try:
+            r = updater.check(_upd_cfg(), VERSION)
+        except Exception as e:
+            return {"newer": False, "error": str(e)}
+    else:
+        r = updater.check(_upd_cfg(), VERSION)
     S.g["update_last"] = {"latest": r["latest"], "newer": r["newer"], "notes": r["notes"], "size": r["size"], "time": time.time()}
     S.save_global()
     return {k: r[k] for k in ("latest", "newer", "notes", "size", "files")}

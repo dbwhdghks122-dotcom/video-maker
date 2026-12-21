@@ -977,7 +977,7 @@ let UPN = null;
 async function autoCheckUpdate() {
   const last = +LS.get("upchk") || 0;
   if (Date.now() - last < 6 * 3600 * 1000) { try { UPN = JSON.parse(LS.get("upn") || "null"); } catch (e) {} return; }
-  try { const r = await api("/api/update/check", {}); LS.set("upchk", Date.now()); UPN = r.newer ? r : null; LS.set("upn", JSON.stringify(UPN)); if (UPN) rerender(); } catch (e) { LS.set("upchk", Date.now()); }
+  try { const r = await api("/api/update/check", { quiet: true }); LS.set("upchk", Date.now()); UPN = r.newer ? r : null; LS.set("upn", JSON.stringify(UPN)); if (UPN) rerender(); } catch (e) { LS.set("upchk", Date.now()); }
 }
 function noticeBar() {
   const st = S.st || {};
