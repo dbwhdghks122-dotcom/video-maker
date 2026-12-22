@@ -305,7 +305,7 @@ window.TimelineEditor = (K) => {
     else if (x && (e.key === "ArrowDown" || e.key === "-")) { e.preventDefault(); setDur(x, x.dur - 0.5, true); }
     else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); post({ op: e.shiftKey ? "redo" : "undo" }); }
   }
-  async function open(t, slideKey) {
+  async function open(t, slideKey, start) {
     let p; try { p = await api("/api/timeline", { op: "open" }); } catch (e) { return fail(e); }
     changed = false; shown = null; sel = null;
     pvA = h("img", { alt: "" }); pvB = h("img", { alt: "" }); cap = h("div", { class: "tl-sub hidden" }); time = h("b", {}, "0:00");
@@ -328,7 +328,7 @@ window.TimelineEditor = (K) => {
     scr.addEventListener("touchend", (e) => { if (e.touches.length < 2) pd = 0; });
     build(p);
     let first = true;
-    K.sheet(() => { requestAnimationFrame(() => { if (first) { first = false; draw(); buttons(); const x = slideKey ? items.find((y) => y.s && y.s.key === slideKey) : null; if (x) pick(x, true); seek(x ? x.t0 + Math.min(0.9, x.dur / 2) : t || 0); if (!sel) onPickAt(); } else { scr.scrollLeft = want; } }); return root; },
+    K.sheet(() => { requestAnimationFrame(() => { if (first) { first = false; draw(); buttons(); const x = slideKey ? items.find((y) => y.s && y.s.key === slideKey) : null; if (x) pick(x, true); seek(x ? x.t0 + Math.min(0.9, x.dur / 2) : t || 0); if (!sel) onPickAt(); if (start) play(); } else { scr.scrollLeft = want; } }); return root; },
       () => { if (stepT) { const x = cur(); if (x) post({ op: "durs", durs: { [x.s.key]: x.dur } }); } stop(); mute(); clearTimeout(hiT); document.removeEventListener("keydown", key); queue.then(() => K.closed(changed)); });
     document.addEventListener("keydown", key);
   }
