@@ -7,7 +7,6 @@ sticker(name, px) → 흰 테두리 + 그림자 스티커 (RGBA PIL)
 catalog()         → [(이름, 보이는 이름, 분류)]
 """
 import math
-import random
 import re
 
 from PIL import Image, ImageDraw

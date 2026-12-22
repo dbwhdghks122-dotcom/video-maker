@@ -6,7 +6,7 @@ import numpy as np
 import cv2
 from PIL import Image, ImageDraw, ImageFilter
 
-import core, audio, textkit as tk
+import core, audio
 from textkit import Stack, Layer, text_image, wrap
 
 FPS = 30
@@ -113,12 +113,12 @@ class Ctx:
         self.tf = style.get("title_font") or self.th["title_font"]
         self.bf = style.get("body_font") or self.th["body_font"]
         self._bg = {}
+        self.grain = None               # 필름 입자 (필요할 때 한 번 만듦)
         self.rng = random.Random(7)
 
     def Z(self, z):
         """움직임이 없으면 합성 그림을 화면 크기 그대로 (다시 늘리지 않아서 선명)."""
         return z if self.motion else 1.0
-        self.grain = None
 
     def S(self, px):
         return max(1, int(px * self.U))
@@ -382,6 +382,8 @@ class Overlay:
 
 
 class Scene:
+    moving = False                      # 바탕 그림이 계속 바뀌는지
+
     def __init__(self, dur):
         self.dur = dur
         self.overlays = []
@@ -397,11 +399,26 @@ class Scene:
             o.draw(f, u)
         return f
 
+    def still_key(self, u):
+        """움직이는 게 없으면 지금 화면의 이름(같으면 같은 그림), 움직이는 중이면 None"""
+        if self.moving:
+            return None
+        k = []
+        for o in self.overlays:
+            if u <= o.t_in or u >= o.t_out:
+                k.append(0)
+            elif u >= o.t_in + 0.6 and u <= o.t_out - 0.35:
+                k.append(1)
+            else:
+                return None
+        return tuple(k)
+
 
 class ZoomComp(Scene):
     """미리 합성한 큰 그림을 천천히 확대/이동."""
     def __init__(self, ctx, comp, dur, zin=True, drift=(0.0, 0.0)):
         super().__init__(dur)
+        self.moving = ctx.motion
         self.ctx, self.comp, self.zin, self.drift = ctx, comp, zin, drift
 
     def base(self, u):
@@ -426,6 +443,7 @@ class ZoomComp(Scene):
 class KenBurns(Scene):
     def __init__(self, ctx, img, box, dur, zin=True):
         super().__init__(dur)
+        self.moving = ctx.motion
         self.ctx = ctx
         W, H = ctx.W, ctx.H
         ih, iw = img.shape[:2]
@@ -460,6 +478,8 @@ class KenBurns(Scene):
 
 
 class Clip(Scene):
+    moving = True
+
     def __init__(self, ctx, path, start, dur, lut, grade, full, first):
         super().__init__(dur)
         self.ctx, self.lut, self.grade, self.full = ctx, lut, grade, full
@@ -524,161 +544,13 @@ class Clip(Scene):
         self.reader.close()
 
 
-class Title(Scene):
-    def __init__(self, ctx, img, box, title, subtitle, dur):
-        super().__init__(dur)
-        self.ctx = ctx
-        W, H = ctx.W, ctx.H
-        self.bg = ctx.theme_bg(int(W * 1.06), int(H * 1.06), img)
-        ih, iw = img.shape[:2]
-        fx, fy = (box[0] + box[2] / 2) * iw, (box[1] + box[3] / 2) * ih
-        side = min(iw, ih, max(box[2] * iw, box[3] * ih) * 2.6)
-        x0 = int(min(max(fx - side / 2, 0), iw - side))
-        y0 = int(min(max(fy - side * 0.46, 0), ih - side))
-        crop = img[y0:y0 + int(side), x0:x0 + int(side)]
-        D = int(min(W, H) * (0.36 if not ctx.portrait else 0.56))
-        crop = cv2.resize(crop, (D, D), interpolation=cv2.INTER_AREA)
-        p = to_rgba(crop)
-        if ctx.th["title_portrait"] == "circle":
-            m = Image.new("L", (D * 4, D * 4), 0)
-            ImageDraw.Draw(m).ellipse([0, 0, D * 4 - 1, D * 4 - 1], fill=255)
-            p.putalpha(m.resize((D, D), Image.LANCZOS))
-            ring = max(3, int(D * 0.035))
-            rr = Image.new("RGBA", (D + ring * 2, D + ring * 2), (0, 0, 0, 0))
-            rm = Image.new("L", (rr.width * 4, rr.height * 4), 0)
-            ImageDraw.Draw(rm).ellipse([0, 0, rm.width - 1, rm.height - 1], fill=255)
-            white = Image.new("RGBA", rr.size, (255, 255, 255, 255))
-            white.putalpha(rm.resize(rr.size, Image.LANCZOS))
-            rr.alpha_composite(white)
-            rr.alpha_composite(p, (ring, ring))
-            sp = int(30 * ctx.U)
-            port = Image.new("RGBA", (rr.width + sp * 2, rr.height + sp * 2), (0, 0, 0, 0))
-            sh = Image.new("RGBA", rr.size, (30, 20, 10, 0))
-            sh.putalpha(Image.fromarray((np.asarray(rr)[:, :, 3] * 0.45).astype(np.uint8)))
-            port.alpha_composite(sh, (sp, sp + int(10 * ctx.U)))
-            port = port.filter(ImageFilter.GaussianBlur(int(16 * ctx.U) or 1))
-            port.alpha_composite(rr, (sp, sp))
-        else:
-            port = framed(ctx, crop, "polaroid", None, rot=-3)
-        self.port = port
-        base_px = 100 if not ctx.portrait else 92
-        st_t = ctx.tstack(base_px)
-        for f in (1.0, 0.9, 0.8, 0.72):  # 한 줄에 들어가게 조금씩 줄여보고, 안 되면 두 줄
-            st_t = ctx.tstack(base_px * f)
-            if st_t.width(title) <= W * 0.86:
-                break
-        st_s = ctx.bstack(40)
-        tcol = ctx.ink() if ctx.th["bg"] in ("paper", "notebook") else (255, 255, 255, 255)
-        shadow = None if ctx.th["bg"] in ("paper", "notebook") else (0, ctx.S(3), ctx.S(10), (0, 0, 0, 200))
-        lines = wrap(title, st_t, W * 0.86)[:2]
-        ti, _ = text_image([(l, st_t, tcol) for l in lines], line_gap=0.2, shadow=shadow)
-        sub_col = tuple(ctx.th["accent"]) + (255,) if ctx.th["bg"] in ("paper", "notebook") else (240, 240, 240, 235)
-        si = text_image([(subtitle, st_s, sub_col)], shadow=shadow, spacing=ctx.S(2))[0] if subtitle else None
-        total = port.height + ti.height + (si.height if si else 0) - ctx.S(30)
-        y = (H - total) / 2 - ctx.S(10)
-        self.port_xy = ((W - port.width) / 2, y)
-        y += port.height - ctx.S(30)
-        self.add(Layer(ti, (W - ti.width) / 2, y), 1.0, dur - 0.1, ctx.S(18))
-        y += ti.height - ctx.S(22)
-        if si:
-            self.add(Layer(si, (W - si.width) / 2, y), 1.45, dur - 0.1, ctx.S(12))
-        self.port_cache = {}
-
-    def base(self, u):
-        W, H = self.ctx.W, self.ctx.H
-        p = clamp01(u / (self.dur + FADE))
-        bh, bw = self.bg.shape[:2]
-        z = (W / bw) * (1.0 + 0.04 * p)
-        M = np.float32([[z, 0, W / 2 - bw / 2 * z], [0, z, H / 2 - bh / 2 * z]])
-        out = cv2.warpAffine(self.bg, M, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
-        k = ease((u - 0.35) / 0.9)
-        if k > 0:
-            sc = round(0.9 + 0.1 * k, 3)
-            if sc not in self.port_cache:
-                pw, ph = int(self.port.width * sc), int(self.port.height * sc)
-                self.port_cache[sc] = Layer(self.port.resize((pw, ph), Image.BICUBIC))
-            lay = self.port_cache[sc]
-            x = self.port_xy[0] + (self.port.width - lay.w) / 2
-            y = self.port_xy[1] + (self.port.height - lay.h) / 2
-            lay.x, lay.y = int(x), int(y)
-            lay.draw(out, k)
-        return out
-
-
-class Ending(Scene):
-    def __init__(self, ctx, thumbs, lines, dur):
-        super().__init__(dur)
-        self.ctx = ctx
-        W, H = ctx.W, ctx.H
-        T = int(min(W, H) / (4.2 if not ctx.portrait else 3.1))
-        g = max(4, int(T * 0.06))
-        cols = int(math.ceil(W / (T + g))) + 1
-        rows = int(math.ceil(H * 1.45 / (T + g))) + 1
-        mont = np.full((rows * (T + g) + g, W, 3), 245 if ctx.th["bg"] in ("paper", "notebook") else 18, np.uint8)
-        k = 0
-        pool = thumbs[:] if thumbs else []
-        tiles = {}
-        for r in range(rows):
-            off = (T // 2) if r % 2 else 0
-            for c in range(cols):
-                if not pool:
-                    break
-                j = k % len(pool)
-                k += 1
-                if j not in tiles:
-                    tiles[j] = cover(pool[j], T, T)
-                tile = tiles[j]
-                x, y = g + c * (T + g) - off, g + r * (T + g)
-                x0, x1 = max(0, x), min(W, x + T)
-                if x1 > x0:
-                    mont[y:y + T, x0:x1] = tile[:, x0 - x:x1 - x]
-        col, alpha = ctx.th["ending_overlay"]
-        ov = np.zeros_like(mont)
-        ov[:] = bgr(col)
-        mont = cv2.addWeighted(mont, 1 - alpha, ov, alpha, 0)
-        self.mont = mont
-        if self.mont.shape[0] < H + 2:
-            self.mont = cv2.resize(self.mont, (W, H + 40))
-        tcol = ctx.ink() if ctx.th["bg"] in ("paper", "notebook") else (255, 255, 255, 255)
-        shadow = None if ctx.th["bg"] in ("paper", "notebook") else (0, ctx.S(2), ctx.S(8), (0, 0, 0, 200))
-        imgs = []
-        for kind, text in lines:
-            if kind == "gap":
-                imgs.append(None)
-                continue
-            st = ctx.tstack(66) if kind == "personal" else ctx.bstack(50)
-            c = tuple(ctx.th["accent"]) + (255,) if kind == "personal" else tcol
-            for ln in wrap(text, st, W * 0.82):
-                imgs.append(text_image([(ln, st, c)], shadow=shadow, pad=int(st.size * 0.3))[0])
-        gap = ctx.S(26)
-        total = sum(i.height if i else gap for i in imgs)
-        y = (H - total) / 2
-        t0 = FADE + 0.5
-        for i in imgs:
-            if i is None:
-                y += gap
-                t0 += 0.25
-                continue
-            self.add(Layer(i, (W - i.width) / 2, y), t0, dur + FADE + 5, ctx.S(14))
-            y += i.height
-            t0 += 0.42
-
-    def base(self, u):
-        H = self.ctx.H
-        p = clamp01(u / (self.dur + FADE))
-        span = self.mont.shape[0] - H
-        y = int(span * p)
-        return self.mont[y:y + H].copy()
-
-
-# ================================================================ v3: 반 전체 영상
+# ---------------------------------------------------------------- 4컷 템플릿
+# 가로 화면 기준 단위 좌표 (x, y, w, h). 세로 화면에서는 가로세로를 바꿔서 씀.
 def is_mismatch(item, W, H):
     a = (item["w"] / item["h"]) / (W / H)
     return a < 0.7 or a > 1.45
 
 
-# ---------------------------------------------------------------- 4컷 템플릿
-# 가로 화면 기준 단위 좌표 (x, y, w, h). 세로 화면에서는 가로세로를 바꿔서 씀.
 def _tpl():
     g = 0.035
     L, P = 4 / 3, 3 / 4
@@ -771,6 +643,7 @@ class Cover(Scene):
         super().__init__(dur)
         self.ctx = ctx
         W, H = ctx.W, ctx.H
+        self.moving = ctx.motion
         self.kb = KenBurns(ctx, img, box, dur, zin=False)
         g = np.linspace(0, 1, H, dtype=np.float32)
         a = np.clip((g - 0.35) / 0.65, 0, 1) ** 1.4 * 0.78 + 0.12
@@ -807,6 +680,7 @@ class Montage(Scene):
     """사진 타일이 천천히 흐르는 배경 + 글자 줄들 (오프닝/엔딩 메시지)."""
     def __init__(self, ctx, thumbs, lines, dur, overlay=None, panel=False):
         super().__init__(dur)
+        self.moving = ctx.motion
         self.ctx = ctx
         W, H = ctx.W, ctx.H
         T = int(min(W, H) / (4.0 if not ctx.portrait else 3.0))
@@ -1781,24 +1655,35 @@ def _frame_loop(B, ctx, f0, f1, total, sink, tick=None, cancel=None, t_origin=0.
                 pass
         return futs[i].result()
     try:
+        last = (None, None)
+        grainy = ctx.th["grade"] == "film"          # 필름 입자는 매번 바뀌므로 그대로 다시 쓰지 않음
         for k in range(f0, f1):
             if cancel and k % 10 == 0 and cancel():
                 raise InterruptedError
             t = k / FPS
             i = int(np.searchsorted(B.starts, t, side="right") - 1)
-            fr = get(i).frame(t - B.starts[i] + FADE)
-            if i + 1 < len(B.scenes):
-                nxt = B.starts[i + 1]
-                if t >= nxt - FADE:
-                    a = (t - (nxt - FADE)) / FADE
-                    a = a * a * (3 - 2 * a)
-                    fr = cv2.addWeighted(fr, 1 - a, get(i + 1).frame(t - nxt + FADE), a, 0)
+            sc, u = get(i), t - B.starts[i] + FADE
+            nxt = B.starts[i + 1] if i + 1 < len(B.scenes) else None
+            fading = nxt is not None and t >= nxt - FADE
+            g = min(1.0, (t - t_origin) / (0.8 if t_origin == 0 else 0.4), (total - t) / 1.8)
+            key = None if (fading or grainy or g < 1.0) else sc.still_key(u)
+            if key is not None and last[0] == (i, key):
+                sink(last[1])
+                if tick and k % 15 == 0:
+                    tick(k - f0)
+                continue
+            fr = sc.frame(u)
+            if fading:
+                a = (t - (nxt - FADE)) / FADE
+                a = a * a * (3 - 2 * a)
+                fr = cv2.addWeighted(fr, 1 - a, get(i + 1).frame(t - nxt + FADE), a, 0)
             ctx.gi = (k // 3) % 12 * 3  # 필름 입자: 프레임 번호로 고정
             fr = ctx.finish(fr)
-            g = min(1.0, (t - t_origin) / (0.8 if t_origin == 0 else 0.4), (total - t) / 1.8)
             if g < 1.0:
                 fr = cv2.convertScaleAbs(fr, alpha=max(0.0, g))
-            sink(np.ascontiguousarray(fr).data)
+            buf = np.ascontiguousarray(fr).data
+            last = ((i, key), buf) if key is not None else (None, None)
+            sink(buf)
             if tick and k % 15 == 0:
                 tick(k - f0)
     finally:
@@ -1988,14 +1873,15 @@ def still3(folder, data, pr, P, which, width=900, index=None, sample_caption="�
     B = Builder3(folder, data, pr, P, ctx)
     kinds = [s[0] for s in B.scenes]
     if which == "slide":
+        sample = index is None              # 꾸미기 탭의 본보기 화면
         if index is None:
             index = next((k for k, u in enumerate(P["slides"]) if u["kind"] == "collage" and u.get("chapter")),
                          next((k for k, u in enumerate(P["slides"]) if u["kind"] == "collage"), 0))
-            if pr["style"].get("captions_on", True) and not P["slides"][index].get("caption"):
-                P["slides"][index] = dict(P["slides"][index], caption=sample_caption)
         i = index + 1
         dur = B.scenes[i][2]
         u = P["slides"][index]
+        if sample and pr["style"].get("captions_on", True) and not u.get("caption"):
+            u = dict(u, caption=sample_caption)     # 본보기 글씨는 이 그림에만 (진짜 구성은 건드리지 않음)
         sc = B.slide_scene(u, index, dur, still=True)
         if u.get("chapter") and not getattr(sc, "no_chapter", False):
             sc.add(ctx.chapter_layer(*u["chapter"]), FADE * 0.6, dur - 0.05, ctx.S(10))

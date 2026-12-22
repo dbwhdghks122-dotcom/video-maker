@@ -11,7 +11,6 @@
 """
 import importlib
 import importlib.util
-import json
 import os
 import subprocess
 import sys
@@ -51,21 +50,82 @@ SR_URLS = ["https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.1/Real
            "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth"]
 ALL_PARTS = [k for k, *_ in PARTS]
 NOWIN = 0x08000000 if os.name == "nt" else 0
-_lock = threading.Lock()
+_lock = threading.Lock()                 # 모델 계산은 한 번에 하나씩
 _cache = {}
+
+# ---------------------------------------------------------------- 그래픽 메모리 (8GB에 다 못 올림 → 쓸 때 올리고, 안 쓰면 내림)
+MODEL_GB = {"sig": 4.0, "llm": 6.2, "asr": 1.8, "bire": 1.2, "sr": 0.4, "iqa": 0.4, "beat": 0.3, "df": 0.2, "lm": 0.0}
+IDLE_SEC = 180
+_models = {}                             # 이름 → {"m": 모델, "t": 마지막으로 쓴 때}
+_mlock = threading.RLock()
+_sweeper = None
+
+
+def _free(names):
+    for n in names:
+        _models.pop(n, None)
+    if names:
+        import gc
+        gc.collect()
+        try:
+            import torch
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+        except Exception:
+            pass
+
+
+def _sweep():
+    """한동안 안 쓴 모델은 내려서 그래픽 메모리를 비움 (게임 등 다른 프로그램이 쓸 수 있게)"""
+    while True:
+        time.sleep(20)
+        with _lock, _mlock:
+            _free([n for n, x in _models.items() if time.time() - x["t"] > IDLE_SEC])
+
+
+def model(name, make, on_cpu=None):
+    """모델 하나 꺼내기. 처음이면 올리고, 자리가 모자라면 가장 오래 안 쓴 것부터 내린다.
+    그래도 안 되면 on_cpu(CPU로 올리기)를 쓴다."""
+    global _sweeper
+    with _mlock:
+        if name not in _models:
+            if gpu_info().get("cuda"):
+                room = gpu_info().get("vram_gb", 8) - 1.4 - MODEL_GB.get(name, 1)
+                for n in sorted(_models, key=lambda n: _models[n]["t"]):
+                    if sum(MODEL_GB.get(k, 1) for k in _models) <= room:
+                        break
+                    _free([n])
+            try:
+                m = make()
+            except RuntimeError as e:
+                if "out of memory" not in str(e).lower():
+                    raise
+                _free(list(_models))
+                try:
+                    m = make()
+                except RuntimeError:
+                    if on_cpu is None:
+                        raise
+                    m = on_cpu()
+            _models[name] = {"m": m, "t": 0}
+        _models[name]["t"] = time.time()
+        if _sweeper is None:
+            _sweeper = threading.Thread(target=_sweep, daemon=True)
+            _sweeper.start()
+        return _models[name]["m"]
 
 
 # ---------------------------------------------------------------- 상태
 def _status():
-    try:
-        return json.load(open(STATUS_P, encoding="utf-8"))
-    except Exception:
-        return {}
+    return core.read_json(STATUS_P, {})
 
 
 def _save_status(st):
-    os.makedirs(AI_DIR, exist_ok=True)
-    json.dump(st, open(STATUS_P, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    core.write_json(STATUS_P, st, indent=1)
+    _okc.clear()
+
+
+_okc = {}                                # 켜짐 확인 결과를 잠깐 기억 (화면이 1~2초마다 물어봄)
 
 
 def _has(mod):
@@ -77,7 +137,15 @@ def _has(mod):
 
 
 def ok(part, respect_off=True):
-    """그 기능을 지금 쓸 수 있는지 (설치돼 있고 꺼두지 않았으면)"""
+    """그 기능을 지금 쓸 수 있는지 (설치돼 있고 꺼두지 않았으면). 5초 동안은 기억해 둔 답."""
+    k = (part, respect_off)
+    c = _okc.get(k)
+    if c is None or time.time() - c[0] > 5:
+        c = _okc[k] = (time.time(), _check(part, respect_off))
+    return c[1]
+
+
+def _check(part, respect_off):
     st = _status()
     if respect_off and st.get("off", {}).get(part):
         return False
@@ -90,7 +158,12 @@ def ok(part, respect_off=True):
     if part == "scene":
         return _has("transformers") and _has("torch") and bool(st.get("scene_path")) and os.path.isdir(st.get("scene_path", ""))
     if part == "gpu":
-        return gpu_info().get("cuda", False)
+        # 화면을 여는 순간에 PyTorch(몇 초 걸림)를 불러오지 않도록, 확인은 뒤에서 하고 그동안은 지난번 결과로
+        if "gpu" in _cache:
+            return _cache["gpu"].get("cuda", False)
+        if _has("torch"):
+            threading.Thread(target=gpu_info, daemon=True).start()
+        return bool(st.get("gpu_ok"))
     if part in ("caption", "speech", "cutout"):
         return _has("transformers") and _has("torch") and os.path.isdir(st.get(part + "_path", "") or "-")
     if part == "iqa":
@@ -101,8 +174,20 @@ def ok(part, respect_off=True):
 
 
 def gpu_info():
-    if "gpu" in _cache:
+    with _glock:
+        if "gpu" not in _cache:
+            _cache["gpu"] = _gpu_probe()
+            if bool(_status().get("gpu_ok")) != _cache["gpu"]["cuda"]:
+                st = _status()
+                st["gpu_ok"] = _cache["gpu"]["cuda"]
+                _save_status(st)
         return _cache["gpu"]
+
+
+_glock = threading.Lock()
+
+
+def _gpu_probe():
     info = {"torch": None, "cuda": False, "name": None, "error": None}
     if _has("torch"):
         try:
@@ -116,7 +201,6 @@ def gpu_info():
                 info["vram_gb"] = round(torch.cuda.get_device_properties(0).total_memory / 1024 ** 3, 1)
         except Exception as e:
             info["error"] = str(e)[:200]
-    _cache["gpu"] = info
     return info
 
 
@@ -304,14 +388,14 @@ def install(parts, scene_size="g", progress=None, cancel=lambda: False):
 
 # ---------------------------------------------------------------- ② 눈 감음·웃음
 def _landmarker():
-    if "lm" not in _cache:
+    def make():
         import mediapipe as mp
         from mediapipe.tasks import python as mpp
         from mediapipe.tasks.python import vision
-        opts = vision.FaceLandmarkerOptions(base_options=mpp.BaseOptions(model_asset_path=os.path.join(AI_DIR, "face_landmarker.task")),
+        opts = vision.FaceLandmarkerOptions(base_options=mpp.BaseOptions(model_asset_buffer=open(os.path.join(AI_DIR, "face_landmarker.task"), "rb").read()),
                                             output_face_blendshapes=True, num_faces=1, running_mode=vision.RunningMode.IMAGE)
-        _cache["lm"] = (mp, vision.FaceLandmarker.create_from_options(opts))
-    return _cache["lm"]
+        return (mp, vision.FaceLandmarker.create_from_options(opts))
+    return model("lm", make)
 
 
 def face_expr(img_bgr, boxes):
@@ -350,10 +434,10 @@ def face_expr(img_bgr, boxes):
 
 # ---------------------------------------------------------------- ③ 박자
 def _beat_model():
-    if "beat" not in _cache:
+    def make():
         from beat_this.inference import File2Beats
-        _cache["beat"] = File2Beats(checkpoint_path="final0", device=device(), dbn=False)
-    return _cache["beat"]
+        return File2Beats(checkpoint_path="final0", device=device(), dbn=False)
+    return model("beat", make)
 
 
 def beats(path):
@@ -365,10 +449,10 @@ def beats(path):
 
 # ---------------------------------------------------------------- ④ 목소리 잡음
 def _df_model():
-    if "df" not in _cache:
+    def make():
         from df.enhance import init_df
-        _cache["df"] = init_df()[:2]
-    return _cache["df"]
+        return init_df()[:2]
+    return model("df", make)
 
 
 def denoise(src, ss, length, out_wav):
@@ -379,9 +463,9 @@ def denoise(src, ss, length, out_wav):
     subprocess.run([_a.ffmpeg_exe(), "-y", "-hide_banner", "-loglevel", "error", "-ss", f"{ss:.3f}", "-t", f"{length:.3f}", "-i", src,
                     "-vn", "-ac", "1", "-ar", "48000", tmp], capture_output=True, creationflags=NOWIN)
     with _lock:
-        model, st = _df_model()
+        net, st = _df_model()
         x, _ = load_audio(tmp, sr=st.sr())
-        y = enhance(model, st, x, atten_lim_db=18)       # 너무 깎지 않게 (아이 목소리 살림)
+        y = enhance(net, st, x, atten_lim_db=18)       # 너무 깎지 않게 (아이 목소리 살림)
         save_audio(out_wav, y, st.sr())
     try:
         os.remove(tmp)
@@ -392,51 +476,42 @@ def denoise(src, ss, length, out_wav):
 
 # ---------------------------------------------------------------- ⑤ 활동 이름 맞히기
 def _siglip():
-    if "sig" not in _cache:
+    def make(dev=None):
         import torch
         from transformers import AutoModel, AutoProcessor
-        path = _status()["scene_path"]
-        dt = torch.float16 if device() == "cuda" else torch.float32
-        try:
-            model = AutoModel.from_pretrained(path, torch_dtype=dt).to(device()).eval()
-        except RuntimeError:      # 그래픽 메모리가 모자라면 CPU로
-            model = AutoModel.from_pretrained(path, torch_dtype=torch.float32).eval()
-        _cache["sig"] = (model, AutoProcessor.from_pretrained(path), torch)
-    return _cache["sig"]
+        path, dev = _status()["scene_path"], dev or device()
+        net = AutoModel.from_pretrained(path, torch_dtype=torch.float16 if dev == "cuda" else torch.float32).to(dev).eval()
+        return (net, AutoProcessor.from_pretrained(path), torch)
+    return model("sig", make, on_cpu=lambda: make("cpu"))
 
 
 def image_emb(paths, batch=8):
     import cv2
     from PIL import Image
-    model, proc, torch = _siglip()
+    net, proc, torch = _siglip()
     out = []
     for i in range(0, len(paths), batch):
         ims = []
         for p in paths[i:i + batch]:
-            im = cv2.imread(p)
-            if im is None:
-                try:
-                    im = cv2.cvtColor(np.asarray(Image.open(p).convert("RGB")), cv2.COLOR_RGB2BGR)
-                except Exception:
-                    im = np.zeros((64, 64, 3), np.uint8)
-            s = 512 / max(im.shape[:2])
-            if s < 1:
-                im = cv2.resize(im, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+            try:
+                im = core.load_image(p, 512)
+            except Exception:
+                im = np.zeros((64, 64, 3), np.uint8)
             ims.append(Image.fromarray(cv2.cvtColor(im, cv2.COLOR_BGR2RGB)))
         with _lock, torch.no_grad():
-            x = proc(images=ims, return_tensors="pt").to(model.device)
-            x["pixel_values"] = x["pixel_values"].to(model.dtype)
-            e = model.get_image_features(**x)
+            x = proc(images=ims, return_tensors="pt").to(net.device)
+            x["pixel_values"] = x["pixel_values"].to(net.dtype)
+            e = net.get_image_features(**x)
         e = torch.nn.functional.normalize(e.float(), dim=-1).cpu().numpy()
         out.append(e)
     return np.concatenate(out) if out else np.zeros((0, 1))
 
 
 def text_emb(texts):
-    model, proc, torch = _siglip()
+    net, proc, torch = _siglip()
     with _lock, torch.no_grad():
-        x = proc(text=texts, padding="max_length", max_length=64, return_tensors="pt").to(model.device)
-        e = model.get_text_features(**x)
+        x = proc(text=texts, padding="max_length", max_length=64, return_tensors="pt").to(net.device)
+        e = net.get_text_features(**x)
     return torch.nn.functional.normalize(e.float(), dim=-1).cpu().numpy()
 
 
@@ -495,7 +570,7 @@ def name_groups(folder, groups_items, progress=None, topk=3):
 
 # ---------------------------------------------------------------- ⑥ 자막 초안 (Kanana)
 def _llm():
-    if "llm" not in _cache:
+    def make():
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer
         path = _status()["caption_path"]
@@ -503,14 +578,14 @@ def _llm():
         kw = {"torch_dtype": torch.bfloat16 if device() == "cuda" else torch.float32}
         if device() == "cuda":
             kw["device_map"] = "auto"          # 그래픽 메모리가 모자라면 일부는 CPU로
-        model = AutoModelForCausalLM.from_pretrained(path, trust_remote_code=True, **kw).eval()
-        _cache["llm"] = (tok, model, torch)
-    return _cache["llm"]
+        net = AutoModelForCausalLM.from_pretrained(path, trust_remote_code=True, **kw).eval()
+        return (tok, net, torch)
+    return model("llm", make)
 
 
 def captions(activity, tags=(), kids=0, smile=False, n=3):
     """활동 이름·AI가 본 장면 → 귀여운 자막 n개 (사진 자체는 보내지 않음)"""
-    tok, model, torch = _llm()
+    tok, net, torch = _llm()
     info = [f"활동: {activity or '어린이집 활동'}"]
     if tags:
         info.append("사진 속 장면: " + ", ".join(tags[:3]))
@@ -519,9 +594,9 @@ def captions(activity, tags=(), kids=0, smile=False, n=3):
     msg = [{"role": "system", "content": "너는 어린이집 선생님이야. 학부모에게 보낼 반 영상의 사진 자막을 쓴다."},
            {"role": "user", "content": "\n".join(info) + f"\n\n위 사진에 어울리는 귀엽고 따뜻한 한국어 자막을 {n}개 써줘. "
             "각각 한 줄, 18자 이내, 아이 이름·이모지·번호 없이, 줄바꿈으로만 구분해."}]
-    ids = tok.apply_chat_template(msg, add_generation_prompt=True, return_tensors="pt").to(model.device)
+    ids = tok.apply_chat_template(msg, add_generation_prompt=True, return_tensors="pt").to(net.device)
     with _lock, torch.no_grad():
-        out = model.generate(ids, max_new_tokens=120, do_sample=True, temperature=0.8, top_p=0.9, pad_token_id=tok.eos_token_id)
+        out = net.generate(ids, max_new_tokens=120, do_sample=True, temperature=0.8, top_p=0.9, pad_token_id=tok.eos_token_id)
     text = tok.decode(out[0][ids.shape[1]:], skip_special_tokens=True)
     lines = []
     for l in text.splitlines():
@@ -533,10 +608,10 @@ def captions(activity, tags=(), kids=0, smile=False, n=3):
 
 # ---------------------------------------------------------------- ⑦ 사진 점수 (pyiqa)
 def _iqa():
-    if "iqa" not in _cache:
+    def make():
         import pyiqa
-        _cache["iqa"] = pyiqa.create_metric("topiq_nr", device=device())
-    return _cache["iqa"]
+        return pyiqa.create_metric("topiq_nr", device=device())
+    return model("iqa", make)
 
 
 def photo_quality(path):
@@ -552,12 +627,12 @@ def photo_quality(path):
 
 # ---------------------------------------------------------------- ⑧ 말소리 → 자막 (Whisper)
 def _asr():
-    if "asr" not in _cache:
+    def make():
         import torch
         from transformers import pipeline
-        _cache["asr"] = pipeline("automatic-speech-recognition", model=_status()["speech_path"],
+        return pipeline("automatic-speech-recognition", model=_status()["speech_path"],
                                  torch_dtype=torch.float16 if device() == "cuda" else torch.float32, device=0 if device() == "cuda" else -1)
-    return _cache["asr"]
+    return model("asr", make)
 
 
 def transcribe(src, ss, length):
@@ -574,15 +649,15 @@ def transcribe(src, ss, length):
 
 # ---------------------------------------------------------------- ⑨ 아이 오리기 (BiRefNet)
 def _bire():
-    if "bire" not in _cache:
+    def make():
         import torch
         from transformers import AutoModelForImageSegmentation
         m = AutoModelForImageSegmentation.from_pretrained(_status()["cutout_path"], trust_remote_code=True)
         m = m.to(device()).eval()
         if device() == "cuda":
             m = m.half()
-        _cache["bire"] = (m, torch)
-    return _cache["bire"]
+        return (m, torch)
+    return model("bire", make)
 
 
 def cutout(img_bgr, box=None):
@@ -609,15 +684,15 @@ def cutout(img_bgr, box=None):
 
 # ---------------------------------------------------------------- ⑩ 작은 사진 선명하게 (Real-ESRGAN)
 def _sr():
-    if "sr" not in _cache:
+    def make():
         import torch
         from spandrel import ModelLoader
         st = _status()
         m = ModelLoader().load_from_file(st["sr_path"]).model.to(device()).eval()
         if device() == "cuda":
             m = m.half()
-        _cache["sr"] = (m, torch, int(st.get("sr_scale_src", 2)))
-    return _cache["sr"]
+        return (m, torch, int(st.get("sr_scale_src", 2)))
+    return model("sr", make)
 
 
 def upscale2(img_bgr, tile=384):
@@ -646,6 +721,9 @@ def upscale2(img_bgr, tile=384):
 
 
 # ---------------------------------------------------------------- 영상 만들기 전 준비 (오린 스티커·선명한 사진)
+_cannot = set()          # 이번에 안 된 사진 (볼 때마다 다시 해보느라 느려지지 않게)
+
+
 def prepare(folder, data, pr, slides, progress=None, cancel=lambda: False):
     """만들 화면에 필요한 AI 결과물을 미리 만들어 폴더에 저장 (영상 만드는 작업자들은 파일만 읽음)"""
     import cv2
@@ -673,6 +751,8 @@ def prepare(folder, data, pr, slides, progress=None, cancel=lambda: False):
     for i, (kind, x, p) in enumerate(jobs):
         if cancel():
             raise InterruptedError
+        if p in _cannot:
+            continue
         try:
             os.makedirs(os.path.dirname(p), exist_ok=True)
             if kind == "sr":
@@ -686,8 +766,11 @@ def prepare(folder, data, pr, slides, progress=None, cancel=lambda: False):
                 if len(xs) > 400:
                     rgba = rgba[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
                     cv2.imencode(".png", rgba)[1].tofile(p)
+                else:
+                    _cannot.add(p)
         except Exception as e:
             print("AI 준비 실패:", kind, e)
+            _cannot.add(p)
         if progress:
             progress(i + 1, len(jobs))
     return len(jobs)
@@ -716,7 +799,6 @@ def self_test():
         run("눈·웃음", lambda: str(face_expr(img, [(0.4, 0.3, 0.2, 0.3)])))
     if ok("beats"):
         def _b():
-            import audio as _a
             p = os.path.join(AI_DIR, "_beat_test.wav")
             sr = 22050
             t = np.arange(sr * 6) / sr
@@ -736,8 +818,7 @@ def self_test():
     if ok("iqa"):
         def _q():
             p = os.path.join(AI_DIR, "_iqa_test.jpg")
-            import cv2
-            cv2.imwrite(p, (np.random.default_rng(0).random((480, 640, 3)) * 255).astype(np.uint8))
+            core.imwrite(p, (np.random.default_rng(0).random((480, 640, 3)) * 255).astype(np.uint8))
             return f"점수 {photo_quality(p)}"
         run("사진 점수", _q)
     if ok("cutout"):

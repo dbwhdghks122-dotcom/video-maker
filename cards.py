@@ -27,8 +27,6 @@ DECO = {
     "spring": dict(bg=((236, 248, 226), (255, 248, 238)), title=[(236, 90, 120), (90, 170, 70), (246, 150, 40)],
                    line=(160, 210, 120), pattern="dot", stickers=["flower", "sun", "flower", "heart"], ground="grass"),
 }
-DECO_LABEL = {"christmas": "크리스마스", "snow": "겨울", "autumn": "가을", "rainbow": "무지개", "party": "생일·파티",
-              "summer": "여름", "spring": "봄"}
 KEYWORDS = [
     ("christmas", ["크리스마스", "성탄", "트리", "산타", "루돌프", "캐롤"]),
     ("party", ["생일", "파티", "축하", "잔치", "발표회", "졸업"]),
@@ -186,6 +184,11 @@ def _draw(name, d, s):
             d.ellipse([s * x - s * .035, s * .08, s * x + s * .035, s * .2], fill=(255, 190, 40))
 
 
+def grow(mask, k):
+    """글자·그림 모양을 k칸만큼 굵게 (PIL MaxFilter와 똑같은 결과, 수십 배 빠름)"""
+    return Image.fromarray(cv2.dilate(np.asarray(mask), np.ones((k, k), np.uint8)))
+
+
 _SPR = {}
 
 
@@ -202,7 +205,7 @@ def sticker(name, size):
     im.alpha_composite(inner, (pad, pad))
     a = im.split()[3]
     ow = max(3, int(n * 0.05)) | 1
-    outline = a.filter(ImageFilter.MaxFilter(ow)).filter(ImageFilter.MaxFilter(ow))
+    outline = grow(a, ow * 2 - 1)
     base = Image.new("RGBA", im.size, (0, 0, 0, 0))
     sh = Image.new("RGBA", im.size, (60, 40, 30, 0))
     sh.putalpha(outline.point(lambda v: v * 0.28))
@@ -271,23 +274,6 @@ def background(w, h, key, seed=0):
 
 
 # ---------------------------------------------------------------- 구름 배너 + 알록달록 제목
-def _cloud_mask(w, h, scale=2, bumps=True):
-    W, H = w * scale, h * scale
-    m = Image.new("L", (W, H), 0)
-    d = ImageDraw.Draw(m)
-    r = H * 0.36
-    d.rounded_rectangle([r * 0.4, H * 0.18, W - r * 0.4, H * 0.86], radius=H * 0.3, fill=255)
-    if bumps:
-        n = max(3, int(W / (r * 1.5)))
-        for k in range(n):
-            x = r * 0.9 + (W - r * 1.8) * k / max(1, n - 1)
-            rr = r * (0.78 if k % 2 else 0.95)
-            d.ellipse([x - rr, H * 0.3 - rr, x + rr, H * 0.3 + rr], fill=255)
-            rr2 = r * (0.6 if k % 2 == 0 else 0.7)
-            d.ellipse([x - rr2, H * 0.76 - rr2, x + rr2, H * 0.76 + rr2], fill=255)
-    return m.resize((w, h), Image.LANCZOS)
-
-
 def _pill_dashes(d, x0, y0, x1, y1, dash, gap, fill, width):
     """알약 모양 둘레를 따라 바느질 점선."""
     r = (y1 - y0) / 2
@@ -570,7 +556,7 @@ def bubble(text, key, W, H, font="Jua-Regular.ttf", tail="left"):
     m = m.resize(out.size, Image.LANCZOS)
     sh = Image.new("RGBA", out.size, (80, 60, 40, 0)); sh.putalpha(m.point(lambda v: v * 0.25))
     out.alpha_composite(sh.filter(ImageFilter.GaussianBlur(8 * U)), (0, int(6 * U)))
-    edge = Image.new("RGBA", out.size, tuple(dc["line"]) + (0,)); edge.putalpha(m.filter(ImageFilter.MaxFilter(max(3, int(7 * U)) | 1)))
+    edge = Image.new("RGBA", out.size, tuple(dc["line"]) + (0,)); edge.putalpha(grow(m, max(3, int(7 * U)) | 1))
     out.alpha_composite(edge)
     body = Image.new("RGBA", out.size, (255, 255, 255, 0)); body.putalpha(m)
     out.alpha_composite(body)
@@ -683,7 +669,7 @@ def cute_caption(text, W, H, font="Jua-Regular.ttf", pal=None, key=None):
     ImageDraw.Draw(m).rounded_rectangle([x0, sp, x0 + bw, sp + bh], radius=bh // 2, fill=255)
     sh = Image.new("RGBA", out.size, (70, 50, 40, 0)); sh.putalpha(m.point(lambda v: v * 0.22))
     out.alpha_composite(sh.filter(ImageFilter.GaussianBlur(7 * U)), (0, int(6 * U)))
-    edge = Image.new("RGBA", out.size, tuple(line) + (0,)); edge.putalpha(m.filter(ImageFilter.MaxFilter(max(3, int(9 * U)) | 1)))
+    edge = Image.new("RGBA", out.size, tuple(line) + (0,)); edge.putalpha(grow(m, max(3, int(9 * U)) | 1))
     out.alpha_composite(edge)
     body = Image.new("RGBA", out.size, (255, 255, 255, 0)); body.putalpha(m)
     out.alpha_composite(body)

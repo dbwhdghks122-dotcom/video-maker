@@ -229,7 +229,8 @@ def plan(folder, data, scene, pr):
         m = 4 * cg[gi]
         must_c = [it for it in ph if it["path"] in nopin]
         must_s = [it for it in ph if it["path"] in pinned]
-        rest = sorted([it for it in ph if it not in must_c and it not in must_s], key=lambda it: score[it["id"]])
+        fixed = {it["id"] for it in must_c + must_s}
+        rest = sorted([it for it in ph if it["id"] not in fixed], key=lambda it: score[it["id"]])
         coll = must_c + rest[:max(0, m - len(must_c))]
         coll_ids = {it["id"] for it in coll}
         sing = [it for it in ph if it["id"] not in coll_ids]
@@ -396,9 +397,7 @@ def plan(folder, data, scene, pr):
             sections.append({"i": i, "t0": xs[i], "t1": xs[i + 1], "first_slide": pts[idx[i]] if i else 0})
 
     # ---------- 박자에 맞춰 슬라이드 경계 다듬기
-    starts = [INTRO] + [None] * len(slides)
     beat_on = bool(style.get("beat_sync", True)) and S
-    song_bounds = {round(s["t0"], 3) for s in sections[1:]}
 
     def beats_at(t):
         for s in sections:

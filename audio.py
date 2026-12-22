@@ -134,19 +134,6 @@ def beat_track(x):
     return np.arange(ph, len(env), p) * dt
 
 
-def snap(t, beats, lo=None, hi=None):
-    if beats is None or len(beats) == 0:
-        return t
-    cand = beats
-    if lo is not None:
-        cand = cand[cand >= lo]
-    if hi is not None:
-        cand = cand[cand <= hi]
-    if len(cand) == 0:
-        return t
-    return float(cand[np.argmin(np.abs(cand - t))])
-
-
 def clip_loudness(path, ss, dur):
     """영상 조각 소리 크기 → {has: 들을 만한 소리가 있는지, gain: 맞출 dB}. 소리 트랙이 없으면 None."""
     import numpy as np

@@ -28,6 +28,7 @@ MERGE_SIM = 0.60
 BLUR_FACE = 10.0
 VIDEO_SAMPLES = 6
 ANALYSIS_VERSION = 4
+SEEN_KEYS = ("iqa", "expr", "expr_v", "expo", "expo_v")   # 분석 뒤에 덧붙인 정보
 
 
 def work_dir(folder):
@@ -48,6 +49,47 @@ def load_image(path, max_side=None):
         s = max_side / max(im.size)
         im = im.resize((max(1, round(im.width * s)), max(1, round(im.height * s))), Image.LANCZOS)
     return cv2.cvtColor(np.asarray(im), cv2.COLOR_RGB2BGR)
+
+
+def imread(path, flags=cv2.IMREAD_COLOR):
+    """작은 사본(썸네일 등) 바로 읽기. cv2.imread는 윈도우 한글 경로를 못 열어서 이걸로."""
+    try:
+        return cv2.imdecode(np.fromfile(path, np.uint8), flags)
+    except (OSError, cv2.error):
+        return None
+
+
+def replace(tmp, dst):
+    """다 쓴 임시 파일을 제자리로. 윈도우에서는 다른 쪽이 읽는 순간 막힐 수 있어서 잠깐씩 다시 해봄."""
+    for k in range(12):
+        try:
+            return os.replace(tmp, dst)
+        except PermissionError:
+            if k == 11:
+                raise
+            time.sleep(0.02 * (k + 1))
+
+
+def read_json(path, default=None):
+    for k in range(6):
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+        except PermissionError:         # 윈도우: 백신·다른 저장과 겹친 순간
+            time.sleep(0.02 * (k + 1))
+        except (OSError, ValueError):
+            return default
+    return default
+
+
+def write_json(path, obj, indent=None):
+    """쓰다가 꺼져도 예전 파일이 남도록: 임시 파일에 다 쓴 뒤 바꿔치기 (여러 곳에서 동시에 저장해도 안전)."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.{os.getpid()}-{threading.get_ident()}.tmp"
+    text = json.dumps(obj, ensure_ascii=False, indent=indent)
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    replace(tmp, path)
 
 
 def imwrite(path, img, q=88):
@@ -178,13 +220,6 @@ def list_media(folder):
             if ext in PHOTO_EXTS or ext in VIDEO_EXTS:
                 out.append(os.path.join(root, f))
     return out
-
-
-def clean_folder_name(name):
-    """'2026-10-05 가을소풍' → '가을소풍', '03_현장학습' → '현장학습'."""
-    n = name.strip()
-    n2 = re.sub(r"^[\s\d.\-_/년월일()\[\]]+", "", n).strip(" -_.")
-    return n2 or n
 
 
 # ---------------------------------------------------------------- 분석
@@ -332,10 +367,7 @@ def analyze_one(folder, rel, key):
 
 
 def _upload_meta(folder):
-    try:
-        return json.load(open(os.path.join(work_dir(folder), "upload_meta.json"), encoding="utf-8"))
-    except Exception:
-        return {}
+    return read_json(os.path.join(work_dir(folder), "upload_meta.json"), {})
 
 
 def has_camera_exif(path):
@@ -458,7 +490,7 @@ def analyze_folder(folder, progress=None, cancel=None, pool=None, inflight=None)
             continue
         if it.get("kind") == "photo" and "card" not in it:   # 예전 분석 결과: 중간 크기 사본으로 판단
             try:
-                mid = cv2.imdecode(np.fromfile(os.path.join(wd, "mid", it["uid"] + ".jpg"), np.uint8), cv2.IMREAD_COLOR)
+                mid = imread(os.path.join(wd, "mid", it["uid"] + ".jpg"))
                 it["card"] = bool(mid is not None and is_made_card(folder, rel, mid))
             except Exception:
                 it["card"] = False
@@ -477,12 +509,15 @@ def analyze_folder(folder, progress=None, cancel=None, pool=None, inflight=None)
         f["cluster"] = int(l)
     data = {"version": ANALYSIS_VERSION, "folder": folder, "items": items, "faces": faces,
             "analyzed_at": datetime.datetime.now().isoformat(timespec="seconds")}
-    cache_p = os.path.join(wd, "analysis.json")
-    tmp = cache_p + ".tmp"
-    json.dump(data, open(tmp, "w", encoding="utf-8"), ensure_ascii=False)
     np.save(os.path.join(wd, "emb.npy"), emb)
     np.save(os.path.join(wd, "scene.npy"), np.array(scenes, dtype=np.float32).reshape(-1, 1128))
-    os.replace(tmp, cache_p)
+    # 지난번에 AI가 살펴본 결과(눈·웃음·사진 점수)는 이어받기 → 사진을 더 올려도 다시 보지 않음
+    old = {(x["path"], x.get("key")): x for x in (load_analysis(folder) or {}).get("items", [])}
+    for it in items:
+        o = old.get((it["path"], it.get("key")))
+        if o:
+            it.update({k: o[k] for k in SEEN_KEYS if k in o})
+    save_analysis(folder, data)
     return data
 
 
@@ -495,21 +530,12 @@ def load_scene(folder):
 
 def save_analysis(folder, data):
     """분석 결과를 다시 저장 (나중에 덧붙인 정보: 눈·웃음 등)"""
-    p = os.path.join(work_dir(folder), "analysis.json")
-    tmp = p + ".tmp"
-    json.dump(data, open(tmp, "w", encoding="utf-8"), ensure_ascii=False)
-    os.replace(tmp, p)
+    write_json(os.path.join(work_dir(folder), "analysis.json"), data)
 
 
 def load_analysis(folder):
-    p = os.path.join(work_dir(folder), "analysis.json")
-    if not os.path.exists(p):
-        return None
-    try:
-        d = json.load(open(p, encoding="utf-8"))
-        return d if d.get("version") == ANALYSIS_VERSION else None
-    except Exception:
-        return None
+    d = read_json(os.path.join(work_dir(folder), "analysis.json"))
+    return d if isinstance(d, dict) and d.get("version") == ANALYSIS_VERSION else None
 
 
 def cluster(emb, faces, sim=CLUSTER_SIM, merge=MERGE_SIM):
@@ -613,11 +639,7 @@ def load_project(folder):
 
 def save_project(folder, pr):
     with _lock:
-        os.makedirs(work_dir(folder), exist_ok=True)
-        p = os.path.join(work_dir(folder), "project.json")
-        tmp = p + ".tmp"
-        json.dump(pr, open(tmp, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-        os.replace(tmp, p)
+        write_json(os.path.join(work_dir(folder), "project.json"), pr, indent=1)
 
 
 def cluster_summary(data, min_count=2):
@@ -720,10 +742,7 @@ AUTO_NAME_SIM = 0.47
 
 
 def _load_kids_store():
-    try:
-        return json.load(open(KID_STORE, encoding="utf-8"))
-    except Exception:
-        return {}
+    return read_json(KID_STORE, {})
 
 
 def _cluster_centroids(folder, data, pr):
@@ -767,9 +786,7 @@ def learn_names(folder, data, pr):
             v = 0.6 * v + 0.4 * o
             v /= max(1e-6, np.linalg.norm(v))
         store[nm] = {"v": [round(float(x), 5) for x in v], "t": now, "class": pr.get("style", {}).get("class_name", "")}
-    tmp = KID_STORE + ".tmp"
-    json.dump(store, open(tmp, "w", encoding="utf-8"), ensure_ascii=False)
-    os.replace(tmp, KID_STORE)
+    write_json(KID_STORE, store)
     return len(by)
 
 
@@ -809,7 +826,6 @@ PICK_STORE = os.path.join(DATA_DIR, "pick_learn.json")
 
 def _feats(it, fl, med):
     """사진 하나의 특징 (0~1쯤). 점수와 '선생님 고르기 배우기'에 같이 씀"""
-    import numpy as np
     f = dict.fromkeys(FEATS, 0.0)
     f["sharp"] = min(1.5, it["sharp"] / med) / 1.5
     if fl:
@@ -836,16 +852,12 @@ def _feats(it, fl, med):
 
 
 def _learned():
-    try:
-        d = json.load(open(PICK_STORE, encoding="utf-8"))
-        return d.get("w", {}) if d.get("n", 0) >= 8 else {}
-    except Exception:
-        return {}
+    d = read_json(PICK_STORE, {})
+    return d.get("w", {}) if d.get("n", 0) >= 8 else {}
 
 
 def photo_scores(data):
     """사진마다 점수(0~1쯤)와 이유. 선명도·얼굴·웃음·눈 감음·카메라 보기·가림·밝기 + 선생님이 고른 걸로 배운 만큼."""
-    import numpy as np
     its = [it for it in data["items"] if it["kind"] == "photo"]
     if not its:
         return {}
@@ -906,12 +918,8 @@ def photo_scores(data):
 
 def learn_pick(data, chosen_ids, other_ids):
     """선생님이 비슷한 사진 중 고른 것 → 고른 사진과 안 고른 사진의 특징 차이로 취향을 조금씩 배움 (PC 안에만 저장)"""
-    import numpy as np
     sc = photo_scores(data)
-    try:
-        d = json.load(open(PICK_STORE, encoding="utf-8"))
-    except Exception:
-        d = {"pairs": [], "w": {}, "n": 0}
+    d = read_json(PICK_STORE) or {"pairs": [], "w": {}, "n": 0}
     for c in chosen_ids:
         for o in other_ids:
             if c in sc and o in sc:
@@ -925,21 +933,19 @@ def learn_pick(data, chosen_ids, other_ids):
             p = 1 / (1 + np.exp(-(X @ w)))
             w -= 0.5 * (X.T @ (p - 1) / len(X) + 0.05 * w)
         d["w"] = {k: round(float(v) * 0.1, 4) for k, v in zip(FEATS, w)}   # 작게 반영
-    os.makedirs(DATA_DIR, exist_ok=True)
-    json.dump(d, open(PICK_STORE, "w", encoding="utf-8"), ensure_ascii=False)
+    write_json(PICK_STORE, d)
     return d["n"]
 
 
 def burst_groups(data, scene=None, max_gap=150, ham=9, sim=0.93):
     """연속으로 찍은 비슷한 사진 묶음 (2장 이상). 시간이 가깝고 그림이 비슷한 것끼리 이어 붙임."""
-    import datetime as _d
     its = sorted([it for it in data["items"] if it["kind"] == "photo"], key=lambda it: (it["date"], it["path"]))
     S = scene if scene is not None and len(scene) == len(data["items"]) else None
     groups_, cur = [], []
 
     def near(a, b):
         try:
-            dt = abs((_d.datetime.fromisoformat(b["date"]) - _d.datetime.fromisoformat(a["date"])).total_seconds())
+            dt = abs((datetime.datetime.fromisoformat(b["date"]) - datetime.datetime.fromisoformat(a["date"])).total_seconds())
         except Exception:
             return False
         if dt > max_gap:
