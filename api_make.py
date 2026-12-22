@@ -43,15 +43,18 @@ def api_plan(q, b):
     P = S.plan()
     if P.get("empty"):
         return {"empty": True, "warnings": P["warnings"], "rev": S.rev}
-    tr = [dict({k: t[k] for k in ("id", "title", "t0", "t1", "cut", "short", "src_start", "length", "energy", "bpm")},
-               mood=songs.mood_of(t["energy"])) for t in P["tracks"]]
+    files = {t["id"]: songs.get(t["id"]) for t in P["tracks"]}
+    tr = [dict({k: t[k] for k in ("id", "title", "t0", "t1", "cut", "short", "src_start", "length", "energy", "bpm", "tl_start", "fade_in", "fade_out")},
+               mood=songs.mood_of(t["energy"]), url=media_url(files[t["id"]]["path"]) if files[t["id"]] else "",
+               own=str(i) in (S.pr.get("song_cuts") or {})) for i, t in enumerate(P["tracks"])]
     slides = []
     keys = thumb_keys(P)
     for k, u in enumerate(P["slides"]):
         v = {"i": k, "kind": u["kind"], "n": len(u["items"]), "start": round(u["start"], 2), "dur": round(u["dur"], 2),
              "group": u["group"], "label": u["group_label"], "first": u["first_in_group"],
              "chapter": u["chapter"], "caption": u["caption"], "song": u["song"], "key": u["key"],
-             "items": [item_view(it) for it in u["items"]], "lay": u.get("lay", 0), "card": bool(u.get("card")),
+             "items": [item_view(it) for it in u["items"]], "lay": u.get("lay", 0), "card": bool(u.get("card")), "own": u["own"],
+             "max": round(u["items"][0].get("dur", 4) - 0.3, 1) if u["kind"] == "clip" else 60,
              "thumb": f"/api/slide_thumb?i={k}&k={keys[k]}"}
         if u["kind"] == "month":
             v["label"], v["sub"] = u["label"], u.get("sub", "")
@@ -100,8 +103,8 @@ def thumb_keys(P):
     cut = os.path.join(core.work_dir(S.folder), "cutout")
     cut = set(os.listdir(cut)) if os.path.isdir(cut) else ()     # 오린 아이 스티커가 생기면 그림도 새로
     first, out = {}, []
-    for i, u in enumerate(P["slides"]):
-        first.setdefault(u.get("group"), i)
+    for u in P["slides"]:
+        first.setdefault(u.get("group"), len(first))     # 몇 번째 활동인지 (자동 이름표 모양이 여기에 맞춰 돌아감)
     for u in P["slides"]:
         g = u.get("group")
         what = [[it["path"] for it in u["items"]], u["kind"], st.get("theme"), P.get("aspect"), bool(st.get("motion")),

@@ -48,7 +48,10 @@ def api_songs(q, b):
 
 def api_songs_set(q, b):
     if "chosen" in b:
+        old = [s["id"] for s in S.pr.get("songs", [])]
         S.pr["songs"] = [{"id": c["id"], "start": float(c.get("start", 0))} for c in b["chosen"] if songs.get(c["id"])]
+        if [s["id"] for s in S.pr["songs"]] != old:
+            S.pr["song_cuts"] = {}          # 노래나 순서가 바뀌면 바뀌는 곳도 다시 자동으로
     S.save()
     return api_songs(q, b)
 

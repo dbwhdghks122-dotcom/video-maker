@@ -598,6 +598,8 @@ PROJECT_DEFAULTS = {
     "face_names": {}, "excluded": [], "roster": [],
     "items": {},                                   # 사진 경로 → {"single": True/False, "off": True, "caption": ""}
     "groups": {"assign": {}, "labels": {}, "order": []},
+    "slide_order": {},                             # 활동 → 화면 순서 (시간 편집에서 바꾼 것만)
+    "song_cuts": {},                               # n번째 노래 → 시작할 화면
     "songs": [],                                   # [{"id": 노래ID, "start": 시작초}]
     "privacy": {},                                 # {아이이름: "out"(사진 빼기) | "blur"(얼굴 가리기)}
     "trashed": {},                                 # 지운 사진 되돌리기용 {휴지통 파일명: {"path", "cfg"}}

@@ -3,7 +3,7 @@ import gzip, json, mimetypes, os, secrets, sys, threading, time, traceback, urll
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pics
-import api_class as kl, api_make as mk, api_photos as ph, api_project as pj, api_songs as sg, api_system as sy
+import api_class as kl, api_make as mk, api_photos as ph, api_project as pj, api_songs as sg, api_system as sy, api_timeline as tl
 from app_state import APP, DATA, S, _under, busy, lan_ip      # noqa: F401  (busy, lan_ip는 main.py가 씀)
 
 WEB = os.path.join(APP, "web")
@@ -37,8 +37,6 @@ POST = {
     "/api/project/delete": (pj.api_project_delete, "", 0),
     "/api/project/range": (pj.api_project_range, "", 1),
     "/api/project/tidy": (pj.api_project_tidy, "", 0),
-    "/api/year/preview": (pj.api_year_preview, "", 0),
-    "/api/year/create": (pj.api_year_create, "", 0),
     "/api/import_folder": (pj.api_import_folder, "", 0),
     "/api/fs/list": (pj.api_fs_list, "", 0),
     "/api/fs/mkdir": (pj.api_fs_mkdir, "", 0),
@@ -74,6 +72,7 @@ POST = {
     "/api/songs/search": (sg.api_song_search, "", 0),
     "/api/ytdlp/update": (sg.api_ytdlp_update, "", 0),
     # 구성·완성
+    "/api/timeline": (tl.api_timeline, "data", 1),
     "/api/style": (mk.api_style, "project", 1),
     "/api/render": (mk.api_render, "data", 0),
     "/api/export": (mk.api_export, "", 0),

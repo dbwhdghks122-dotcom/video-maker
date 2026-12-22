@@ -1,48 +1,12 @@
 """프로젝트: 만들기·열기·기간·저장 위치, PC 폴더 둘러보기·가져오기, 폰 업로드, 1년 모음."""
 import datetime, os, re, shutil, sys, threading, time, traceback, urllib.parse
 
-import core, songs, yearpack, ai
+import core, songs, ai
 import api_class
 from api_photos import pre_analyze, schedule_auto_analyze
 from api_system import gpu_hint
 from app_state import DATA, DEFAULT_PROJ, MEDIA_EXT, S, VERSION, _dialog, _mc, _under, busy, in_app, job_view, lan_ip, lan_ips, media_count, open_path, proj_bases, run_job, trash_dir
 
-
-
-# ---------------------------------------------------------------- 1년 모음 영상
-def api_year_preview(q, b):
-    paths = [os.path.normpath(p) for p in (b.get("paths") or [])]
-    if not paths:   # 후보 목록: 1년 모음이 아닌 프로젝트 전부
-        cands = []
-        for x in projects_list():
-            pr = core.load_project(x["path"])
-            if pr.get("style", {}).get("year"):
-                continue
-            cands.append(x)
-        return {"projects": yearpack.summary([x["path"] for x in cands])}
-    return {"projects": yearpack.summary(paths)}
-
-
-def api_year_create(q, b):
-    paths = [os.path.normpath(p) for p in (b.get("paths") or [])]
-    if not paths:
-        raise RuntimeError("프로젝트를 골라주세요")
-    name = songs.safe(b.get("name", "")).strip() or (datetime.date.today().strftime("%Y") + " 1년 모음")
-    dest = os.path.join(S.proj_dir, name)
-    k = 2
-    while os.path.exists(dest):
-        dest = os.path.join(S.proj_dir, f"{name} ({k})")
-        k += 1
-
-    def job(j):
-        def prog(i, n, msg):
-            j["progress"], j["total"], j["msg"] = i, max(1, n), msg
-        yearpack.create(paths, dest, prog, lambda: S.cancel_flags["main"])
-        S.open(dest)
-        S.want_analyze = True      # 끝나면 고른 사진만 바로 분석
-        j["result"] = {"path": dest, "name": os.path.basename(dest)}
-    run_job("year", job, "1년 모음 만들기")
-    return {"ok": True, "path": dest}
 
 
 def projects_list():

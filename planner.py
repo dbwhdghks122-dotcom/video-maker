@@ -337,7 +337,15 @@ def plan(folder, data, scene, pr):
         for it in gp["clips"]:
             units.append({"kind": "clip", "items": [it]})
         units.sort(key=lambda u: (0 if u.get("card") else 1, min(x["date"] for x in u["items"])))  # 카드는 활동 맨 앞
-        if story and units and not units[0].get("card"):   # 카드+사진: 활동 첫 화면은 꾸민 카드(4컷)
+        mine = (pr.get("slide_order") or {}).get(str(gp["g"]["id"]))
+        if mine:                            # 선생님이 정한 순서 (새로 생긴 화면은 바로 앞 화면 뒤에)
+            at, rank = {k: i for i, k in enumerate(mine)}, {}
+            last = -1.0
+            for j, u in enumerate(units):
+                last = at.get(u["items"][0]["path"], last + 0.001)
+                rank[id(u)] = last
+            units.sort(key=lambda u: rank[id(u)])
+        elif story and units and not units[0].get("card"):   # 카드+사진: 활동 첫 화면은 꾸민 카드(4컷)
             ci = next((j for j, u in enumerate(units) if u["kind"] == "collage"), None)
             if ci:
                 units.insert(0, units.pop(ci))
@@ -389,6 +397,13 @@ def plan(folder, data, scene, pr):
         warnings.append("사진이 아주 많아서 목표 길이보다 길어져요. 사진을 조금 빼거나 목표 길이를 늘려주세요.")
     for u in slides:
         u["dur"] = u["base"] if u["kind"] in FIXED else u["base"] * f
+        u["key"] = "month:%d-%02d" % u["ym"] if u["kind"] == "month" else u["items"][0]["path"]
+        own = icfg.get(u["key"], {}).get("dur")       # 선생님이 정한 시간 (다른 화면은 그대로 두고 전체 길이가 바뀜)
+        u["own"] = own is not None
+        if u["own"]:
+            u["dur"] = float(own)
+            if u["kind"] == "clip":
+                u["dur"] = max(1.5, min(u["dur"], u["items"][0].get("dur", 4) - 0.3))
     body = sum(u["dur"] for u in slides)
     T = INTRO + body + E
     bounds = list(np.cumsum([INTRO] + [u["dur"] for u in slides]))  # 각 슬라이드 시작 + 엔딩 시작
@@ -401,12 +416,15 @@ def plan(folder, data, scene, pr):
         cand = list(range(1, len(slides) + 1))  # bounds 인덱스
         is_group = {j: (j == len(slides) or slides[j]["first_in_group"]) for j in cand}
 
+        at = {u["key"]: j for j, u in enumerate(slides)}
+        cuts = {int(n): at[key] for n, key in (pr.get("song_cuts") or {}).items() if at.get(key)}     # n번째 노래를 시작할 화면
+
         def cost(i, a, b):
             ta = 0.0 if a == 0 else bounds[a]
             tb = T if b == len(slides) + 1 else bounds[b]
             dur = tb - ta + (XF if i > 0 else 0)
             L = S[i]["L"]
-            c = 0.0
+            c = 0.0 if i not in cuts or a == cuts[i] else 1e7
             if dur > L - 0.3:
                 c += 1000 + 60 * (dur - L)
             else:
@@ -466,6 +484,9 @@ def plan(folder, data, scene, pr):
                 prev = new_bounds[0]
         for j in range(1, len(new_bounds)):
             t = bounds[j]
+            if slides[j - 1]["own"]:            # 직접 정한 시간은 박자에 맞추느라 바꾸지 않음
+                prev = new_bounds[j] = prev + slides[j - 1]["dur"]
+                continue
             bt = beats_at(t)
             c = bt[(bt > t - 0.4) & (bt < t + 0.4) & (bt > prev + MIN_SLIDE)] if len(bt) else []
             nb = float(c[np.argmin(np.abs(c - t))]) if len(c) else max(t, prev + MIN_SLIDE)
@@ -511,14 +532,12 @@ def plan(folder, data, scene, pr):
     for u in slides:
         if u["kind"] == "month":
             u["caption"], u["chapter"] = "", None
-            u["key"] = "month:%d-%02d" % u["ym"]
             u["song"] = next((s["i"] for s in sections if s["t0"] - 0.01 <= u["start"] < s["t1"]), None)
             continue
         u["caption"] = next((caps[it["path"]] for it in u["items"] if caps.get(it["path"])), "")
         d0 = _dt(u["items"][0])
         gname = next((g["name"] for g in G if g["id"] == u["group"]), "")
         u["chapter"] = ((gname, f"{d0.month}월 {d0.day}일") if gname else (u["group_label"], "")) if (u["first_in_group"] and style.get("chapters", True)) else None
-        u["key"] = u["items"][0]["path"]
         if u["kind"] == "collage":
             u["lay"] = int(icfg.get(u["key"], {}).get("lay", 0) or 0)
         u["song"] = next((s["i"] for s in sections if s["t0"] - 0.01 <= u["start"] < s["t1"]), None)
