@@ -7,7 +7,7 @@ APP = core.APP_DIR
 DATA = core.DATA_DIR
 DEFAULT_PROJ = os.path.join(DATA, "프로젝트")
 GLOBAL_P = os.path.join(DATA, "settings.json")
-VERSION = "5.3"
+VERSION = "5.4"
 DEFAULT_REPO = "dbwhdghks122-dotcom/video-maker"
 _g_lock = threading.Lock()
 

@@ -181,6 +181,7 @@ function paintSheet() {
   }
   top.keepScroll = true;
   wrap.classList.remove("hidden");
+  if (top.opts.tour) Tour.soon();
 }
 function popSheet() {
   const top = stack.pop();
@@ -199,7 +200,7 @@ function closeSheet(then) {
   skipPop++; if (fn) afterPop = fn; history.go(-n);   // 여러 칸을 한 번에 되돌려도 popstate는 한 번만 옴
   afterSheets();
 }
-function afterSheets() { if (S.dirty) { S.dirty = false; S.keepScroll = true; render(); } }
+function afterSheets() { Tour.soon(800); if (S.dirty) { S.dirty = false; S.keepScroll = true; render(); } }
 window.addEventListener("popstate", () => {
   if (skipPop > 0) skipPop--; else if (stack.length) popSheet();
   if (afterPop) { const f = afterPop; afterPop = null; f(); }
@@ -374,7 +375,7 @@ function settingSheet() {
   const row = (ic, t, s, fn) => h("button", { class: "trow", onclick: fn }, h("span", { class: "ic" }, svg(ic)), h("div", { class: "grow" }, h("b", {}, t), h("small", {}, s)), h("span", { class: "chev" }, svg(ICON.chev)));
   openSheet("설정 · 도움말", h("div", {},
     h("div", { class: "todo setlist" }, row(ICON.help, "사용법", "카톡으로 보내는 법, 자주 묻는 것", helpSheet),
-      row(ICON.play, "튜토리얼 다시 보기", "화면을 어둡게 하고 누를 곳을 짚어줘요", () => closeSheet(() => Tour.restart()))),
+      row(ICON.play, "튜토리얼 다시 보기", "사진, 아이, 구성처럼 필요한 것만 골라서", tourSheet)),
     h("div", { class: "todo setlist" }, row(ICON.sparkle, "업데이트 · AI", "새 버전 받기, AI 점검", () => sysSheet()),
       row(ICON.folder, "저장 위치", "사진과 완성 영상을 둘 곳", () => storageSheet()),
       IS_PC() ? null : row(ICON.qr, "다른 폰으로 열기", "QR 코드 보기", qrSheet),
@@ -1092,7 +1093,7 @@ function groupSheet(gid) {
         h("button", { class: "btn sm", onclick: () => moveSheet(selItems(), gid, done) }, "옮기기"),
         h("button", { class: "btn sm danger", onclick: () => confirmSheet("사진 지우기", `잘못 올린 사진 ${sel.size}장을 지울까요? 바로 뒤에 '되돌리기'로 살릴 수 있어요.`, "지우기", () => { deletePhotos(selItems()); done(); }, true) }, "지우기")) : null);
   };
-  openSheet("활동", body);
+  openSheet("활동", body, { tour: "group" });
 }
 function moveSheet(items, gid, after) {
   const others = data("groups").groups.filter((x) => x.id !== gid);
@@ -1403,7 +1404,7 @@ function namePicker(c, cnt, swap) {
     h("div", { class: "row", style: { marginTop: "12px" } }, inp, h("button", { class: "btn", onclick: () => setName(inp.value.trim()) }, "확인")),
     h("div", { class: "row", style: { marginTop: "10px" } },
       h("button", { class: "btn ghost grow", onclick: () => setName("어른") }, "선생님·어른"),
-      h("button", { class: "btn ghost grow", onclick: () => next(rest.filter((x) => C.clusters.indexOf(x) > at)) }, "모르겠어요 · 다음"))));
+      h("button", { class: "btn ghost grow", onclick: () => next(rest.filter((x) => C.clusters.indexOf(x) > at)) }, "모르겠어요 · 다음"))), { tour: "name" });
 }
 async function faceSheet(c) {
   let faces = [];
@@ -1654,7 +1655,7 @@ const SONG_C = ["#ff8a5c", "#5aa9f0", "#6cc070", "#f3b63f", "#b783ea", "#ff6f9f"
 /* 시간 편집 화면 (editor.js) */
 const TL = window.TimelineEditor({ h, svg, ICON, api, media, toast, fail, fmt, colors: SONG_C, ideas: (s) => captionIdeas(s),
   isTop: () => stack.length && !!stack[stack.length - 1].opts.tl,
-  sheet: (body, onClose) => openSheet("", body, { viewer: true, tl: true, onClose }),
+  sheet: (body, onClose) => openSheet("", body, { viewer: true, tl: true, tour: "timeline", onClose }),
   closed: (changed) => { if (!changed) return; stale("plan", "groups", "cleanup"); load("plan").then(() => { S.dirty = false; S.keepScroll = true; if (!stack.length) render(); }).catch(() => {}); } });
 const timeline = (t, key, play) => TL.open(t, key, play);
 const moodCls = (m) => (m === "잔잔" ? "calm" : m === "신나는" ? "up" : "mid");
@@ -1727,7 +1728,7 @@ function slideSheet(s) {
       s.kind === "single" ? h("button", { onclick: () => patch({ single: false }, "4컷에 넣을게요") }, "4컷에 넣기") : null,
       s.kind !== "clip" && s.items.some((x) => x.single !== null && x.single !== undefined) ? h("button", { onclick: () => patch({ single: null }, "자동으로 되돌렸어요") }, "자동으로 되돌리기") : null,
       h("button", { class: "danger", onclick: () => patch({ off: true }, s.n > 1 ? `${s.n}장을 영상에서 뺐어요` : "영상에서 뺐어요") }, s.n > 1 ? `이 ${s.n}장 영상에서 빼기` : "영상에서 빼기")),
-    h("p", { class: "small muted", style: { margin: "2px 4px" } }, "자막은 이 화면이 나올 때 아래에 나와요. {반} {계절}도 쓸 수 있어요.")));
+    h("p", { class: "small muted", style: { margin: "2px 4px" } }, "자막은 이 화면이 나올 때 아래에 나와요. {반} {계절}도 쓸 수 있어요.")), { tour: "slide" });
   cap.addEventListener("keydown", (e) => { if (e.key === "Enter") saveCap(); });
 }
 
@@ -2250,181 +2251,15 @@ window.addEventListener("resize", debounce(() => paintChrome(), 300));
   else { render(); prefetch(); }
   poll();
 })();
-/* ------------------------------------------------------------ 튜토리얼 (게임처럼: 어둡게 + 여기만 밝게) */
-const Tour = (() => {
-  const navSel = () => (IS_PC() ? "#railNav" : "#tabs");
-  // 단계: sel(밝게 할 곳) · t(제목) · d(설명) · tap(손가락 표시)
-  const TOURS = {
-    welcome: { when: () => true, steps: [
-      { t: "반가워요!", d: "사진만 올리면 반 전체 영상을 만들어 줘요. 1분만 따라와 보세요." },
-      { sel: ".classcard", t: "먼저 우리 반 적기", d: "반 이름과 아이들 이름은 한 번만 적으면 돼요. 다음 영상에도 저절로 들어가요." },
-      { sel: navSel, t: "5단계만 하면 끝", d: "사진 → 아이 → 구성 → 노래 → 완성. 차례대로 하면 끝이에요." },
-      { sel: "#projBtn", t: "영상마다 프로젝트 하나", d: "영상마다 하나씩 만들어요. 우리 반을 고치거나 새 학년으로 바꾸는 곳도 여기 있어요." },
-      { sel: () => (IS_PC() ? "#railQr:not(.hidden)" : null), t: "폰으로도 똑같이", d: "같은 와이파이에서 QR을 찍으면 폰에서 이어서 해요." },
-    ] },
-    photos0: { need: ".filebtn", when: () => !document.querySelector(".group"), steps: [
-      { sel: ".filebtn", tap: true, t: "1. 사진 올리기", d: "갤러리에서 사진을 한꺼번에 골라요. PC가 바로 정리해요." },
-    ] },
-    photosUp: { need: ".upnext", steps: [
-      { sel: ".readycard", t: "사진이 준비됐어요", d: "더 올릴 사진이 있으면 계속 올려도 돼요. 이미 올린 사진은 건너뛰어요." },
-      { sel: ".upnext", tap: true, t: "다 올렸으면 다음으로", d: "활동별로 묶은 사진을 보러 가요." },
-    ] },
-    photos: { need: ".group", steps: [
-      { sel: ".group", tap: true, t: "활동별로 자동 정리", d: "비슷한 사진끼리 묶었어요. 눌러서 '허수아비'처럼 이름을 붙여주세요." },
-      { sel: ".todo", t: "할 일", d: "비슷한 사진 중 잘 나온 한 장만 남기기, 기간 밖 사진 넣기 같은 걸 여기서 해요." },
-      { sel: ".next", tap: true, t: "다 됐으면 다음 단계로", d: "이름은 나중에 붙여도 돼요." },
-    ] },
-    kids0: { need: ".rostercard", steps: [
-      { sel: ".rostercard", t: "2. 반 명단 넣기", d: "이름을 붙여넣어 두면, 얼굴마다 이름을 눌러서 고를 수 있어요." },
-      { sel: ".substeps", t: "세 걸음이면 끝", d: "명단 → 얼굴에 이름 → 골고루 확인 순서로 가요." },
-    ] },
-    kids: { need: ".fc3", steps: [
-      { sel: ".fc3", tap: true, t: "얼굴을 눌러 이름 고르기", d: "같은 얼굴끼리 모았어요. 누르고 명단에서 이름을 고르면 다음 얼굴로 넘어가요." },
-      { sel: ".metabar .btn", tap: true, t: "차례로 붙이기", d: "이름 없는 얼굴을 하나씩 차례로 보여줘요." },
-    ] },
-    story: { need: ".storyhero", steps: [
-      { sel: ".shpic", tap: true, t: "3. 바로 보기", d: "영상을 만들지 않아도 사진과 노래를 이어서 바로 볼 수 있어요." },
-      { sel: ".tlopen", t: "시간 편집", d: "화면마다 보여주는 시간과 노래가 바뀌는 곳을 바꿔요. 안 해도 괜찮아요." },
-      { sel: ".actlist .acth", tap: true, t: "활동을 눌러 자막 넣기", d: "활동을 누르면 화면들이 펼쳐져요. 화면을 눌러 자막을 넣어요." },
-    ] },
-    music: { need: "#ytUrl", steps: [
-      { sel: () => document.querySelector("#ytUrl") && document.querySelector("#ytUrl").closest(".card"), tap: true, t: "4. 노래 넣기", d: "유튜브 주소를 붙여넣고 받기. 4~5곡이면 돼요." },
-      { sel: "#recCard", t: "어울리는 동요 추천", d: "활동 이름·계절·반 나이에 맞는 동요를 골라줘요." },
-      { sel: "#ytCard", t: "유튜브에서 찾기", d: "노래 이름으로 찾고, 미리 듣고, 넣어요." },
-      { sel: ".song", t: "순서 정하기", d: "곡 길이는 영상에 맞게 자동으로 줄여요." },
-    ] },
-    make: { need: "#checkl", when: () => S.makeSeg !== "style", steps: [
-      { sel: ".seg.big", t: "5. 완성", d: "'만들기'로 만들고, '꾸미기'로 모양을 바꿔요." },
-      { sel: "#checkl", t: "보내기 전 확인", d: "빠진 게 있으면 여기 떠요." },
-      { sel: "#makeBtn", tap: true, t: "영상 만들기", d: "PC가 만들어요. 다 되면 폰에 저장해서 카톡으로!" },
-    ] },
-    style: { need: ".themes", when: () => S.makeSeg === "style", steps: [
-      { sel: ".pv", t: "꾸미기 미리보기", d: "바꾸면 바로 여기 보여요." },
-      { sel: ".themes", t: "테마", d: "'카드+사진'이 지금까지 만들던 영상과 같아요." },
-      { sel: ".seg.aspect", t: "화면 모양", d: "'자동 맞춤'이면 사진 모양에 맞춰 골라요." },
-      { sel: "input[data-k=class_name]", t: "반 이름·제목", d: "반 이름을 쓰면 제목이 자동으로 채워져요." },
-    ] },
-  };
-  let cur = null, timer = 0, root = null;
-  const done = (k) => LS.get("tour_" + k, "") === "1";
-  const mark = (k) => LS.set("tour_" + k, "1");
-  const find = (sel) => {
-    const q = typeof sel === "function" ? sel() : sel;
-    if (!q) return null;
-    const el = typeof q === "string" ? document.querySelector(q) : q;
-    if (!el) return null;
-    const r = el.getBoundingClientRect();
-    return r.width > 4 && r.height > 4 ? el : null;
-  };
-  function soon() { clearTimeout(timer); timer = setTimeout(check, 650); }
-  function check() {
-    if (cur || !S.st) return;
-    if (!$("#sheetWrap").classList.contains("hidden") || S.up) return;
-    const order = ["welcome", S.tab === "photos" ? (document.querySelector(".group") ? "photos" : document.querySelector(".upnext") ? "photosUp" : "photos0") : S.tab === "make" ? (S.makeSeg === "style" ? "style" : "make") : S.tab === "kids" ? (document.querySelector(".rostercard") ? "kids0" : "kids") : S.tab];
-    for (const k of order) {
-      const T = TOURS[k];
-      if (!T || done(k)) continue;
-      if (T.need && !find(T.need)) continue;
-      if (T.when && !T.when()) continue;
-      start(k);
-      return;
-    }
-  }
-  function start(k) {
-    const T = TOURS[k];
-    const steps = T.steps.filter((st) => !st.sel || find(st.sel));
-    if (!steps.length) { mark(k); return; }
-    cur = { k, steps, i: 0 };
-    root = h("div", { class: "tour" },
-      h("div", { class: "tour-blk", onclick: () => next() }),
-      h("div", { class: "tour-hole none" }),
-      h("div", { class: "tour-hand hidden", html: '<svg viewBox="0 0 48 48"><path d="M19 6.5c-2 0-3.5 1.6-3.5 3.6V27l-2.6-2.7c-1.5-1.5-3.9-1.5-5.3 0-1.3 1.3-1.4 3.4-.2 4.9l8.8 11.3c1.9 2.4 4.7 3.8 7.8 3.8h7.2c5.3 0 9.6-4.3 9.6-9.6v-9.2c0-2-1.6-3.5-3.5-3.5-.8 0-1.6.3-2.2.8-.4-1.6-1.8-2.8-3.5-2.8-.9 0-1.7.3-2.3.9-.5-1.5-1.9-2.6-3.5-2.6-.7 0-1.4.2-1.9.6v-9.7c0-2-1.6-3.6-3.6-3.6z" fill="#fff" stroke="#3a2a20" stroke-width="2.4" stroke-linejoin="round"/></svg>' }),
-      h("div", { class: "tour-tip" }));
-    document.body.appendChild(root);
-    requestAnimationFrame(() => root.classList.add("on"));
-    window.addEventListener("resize", place); window.addEventListener("scroll", place, { passive: true });
-    show();
-  }
-  function show() {
-    const st = cur.steps[cur.i];
-    const el = st.sel ? find(st.sel) : null;
-    const tip = root.querySelector(".tour-tip");
-    const last = cur.i === cur.steps.length - 1;
-    tip.replaceChildren(
-      h("div", { class: "mas", html: '<svg viewBox="0 0 56 56"><circle cx="28" cy="30" r="22" fill="#ff8a5c"/><circle cx="28" cy="30" r="22" fill="url(#tg)" opacity=".35"/><defs><radialGradient id="tg" cx=".35" cy=".3"><stop offset="0" stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient></defs><path d="M16 12l5 7M40 12l-5 7" stroke="#ff8a5c" stroke-width="5" stroke-linecap="round"/><circle cx="20.5" cy="28" r="3.2" fill="#3a2a20"/><circle cx="35.5" cy="28" r="3.2" fill="#3a2a20"/><circle cx="21.6" cy="26.8" r="1" fill="#fff"/><circle cx="36.6" cy="26.8" r="1" fill="#fff"/><path d="M22.5 35.5c3 3.2 8 3.2 11 0" fill="none" stroke="#3a2a20" stroke-width="2.6" stroke-linecap="round"/><circle cx="15" cy="34" r="3.2" fill="#ff5f7e" opacity=".55"/><circle cx="41" cy="34" r="3.2" fill="#ff5f7e" opacity=".55"/></svg>' }),
-      h("div", { class: "grow" },
-        h("h4", {}, st.t), h("p", {}, st.d),
-        h("div", { class: "ft" },
-          h("div", { class: "dots" }, cur.steps.map((_, j) => h("i", { class: j === cur.i ? "on" : j < cur.i ? "was" : "" }))),
-          h("span", { class: "grow" }),
-          last ? null : h("button", { class: "skip", onclick: (e) => { e.stopPropagation(); end(true); } }, "건너뛰기"),
-          h("button", { class: "go", onclick: (e) => { e.stopPropagation(); next(); } }, last ? "알겠어요" : "다음"))),
-      h("i", { class: "arr" }));
-    tip.classList.remove("pop"); void tip.offsetWidth; tip.classList.add("pop");
-    if (el) {
-      const r = el.getBoundingClientRect();
-      if (r.top < 70 || r.bottom > window.innerHeight - 90) el.scrollIntoView({ block: "center", behavior: "smooth" });
-      setTimeout(place, 380);
-    }
-    place();
-  }
-  function place() {
-    if (!cur || !root) return;
-    const st = cur.steps[cur.i];
-    const el = st.sel ? find(st.sel) : null;
-    const hole = root.querySelector(".tour-hole"), tip = root.querySelector(".tour-tip"), hand = root.querySelector(".tour-hand"), arr = tip.querySelector(".arr");
-    const vw = window.innerWidth, vh = window.innerHeight;
-    const tw = tip.offsetWidth, th = tip.offsetHeight;
-    if (!el) {
-      hole.classList.add("none");
-      Object.assign(hole.style, { left: vw / 2 + "px", top: vh / 2 + "px", width: "0px", height: "0px" });
-      Object.assign(tip.style, { left: (vw - tw) / 2 + "px", top: Math.max(16, (vh - th) / 2) + "px" });
-      arr.style.display = "none"; hand.classList.add("hidden");
-      return;
-    }
-    hole.classList.remove("none");
-    const r = el.getBoundingClientRect();
-    const pad = 8;
-    const x = Math.max(4, r.left - pad), y = Math.max(4, r.top - pad);
-    const w = Math.min(vw - 8, r.right + pad) - x, hgt = Math.min(vh - 4, r.bottom + pad) - y;
-    const rad = Math.min(22, parseFloat(getComputedStyle(el).borderRadius) + pad || 14);
-    Object.assign(hole.style, { left: x + "px", top: y + "px", width: w + "px", height: hgt + "px", borderRadius: rad + "px" });
-    // 말풍선: 아래 공간이 넉넉하면 아래, 아니면 위, 둘 다 좁으면 옆(가운데)
-    const below = vh - (y + hgt), above = y;
-    let ty, up;
-    if (below >= th + 26) { ty = y + hgt + 16; up = true; }
-    else if (above >= th + 26) { ty = y - th - 16; up = false; }
-    else { ty = Math.max(12, Math.min(vh - th - 12, y + hgt / 2 - th / 2)); up = null; }
-    const cx = x + w / 2;
-    const tx = Math.max(12, Math.min(vw - tw - 12, cx - tw / 2));
-    Object.assign(tip.style, { left: tx + "px", top: ty + "px" });
-    if (up === null) arr.style.display = "none";
-    else {
-      arr.style.display = "";
-      arr.style.left = Math.max(22, Math.min(tw - 38, cx - tx - 8)) + "px";
-      arr.style.top = up ? "-7px" : th - 9 + "px";
-    }
-    hand.classList.toggle("hidden", !st.tap);
-    if (st.tap) Object.assign(hand.style, { left: Math.min(vw - 52, x + w * 0.62) + "px", top: Math.min(vh - 52, y + hgt * 0.45) + "px" });
-  }
-  function next() {
-    if (!cur) return;
-    if (cur.i < cur.steps.length - 1) { cur.i++; show(); } else end(false);
-  }
-  function end(skipAll) {
-    if (!cur) return;
-    mark(cur.k);
-    if (skipAll) Object.keys(TOURS).forEach(mark);
-    window.removeEventListener("resize", place); window.removeEventListener("scroll", place);
-    const r = root; root = null; cur = null;
-    r.classList.remove("on"); setTimeout(() => r.remove(), 250);
-    if (!skipAll) soon();
-  }
-  function restart() {
-    Object.keys(TOURS).forEach((k) => LS.set("tour_" + k, ""));
-    if (cur) end(false);
-    soon();
-  }
-  return { soon, restart };
-})();
+/* ------------------------------------------------------------ 튜토리얼 (tour.js) */
+const Tour = window.MakeTour({ h, LS, S, isPC: IS_PC, toast, go,
+  sheetKey: () => (stack.length ? stack[stack.length - 1].opts.tour || "" : null),
+  timeline: () => timeline(0), goMake: (seg) => { S.makeSeg = seg; LS.set("mseg", seg); go("make"); } });
+function tourSheet() {
+  const ready = !!(S.st && S.st.analyzed), go1 = (i) => closeSheet(() => Tour.replay(i));
+  openSheet("튜토리얼 다시 보기", h("div", {},
+    h("button", { class: "btn pri big", style: { width: "100%", marginBottom: "16px" }, onclick: () => go1() }, "처음부터 다시 보기"),
+    h("div", { class: "todo setlist" }, Tour.chapters.map(([t, d], i) => h("button", { class: "trow", disabled: i > 0 && !ready, onclick: () => go1(i) }, h("div", { class: "grow" }, h("b", {}, t), h("small", {}, d)), h("span", { class: "chev" }, svg(ICON.chev))))),
+    ready ? null : h("p", { class: "hint" }, "사진을 올리고 나면 나머지도 볼 수 있어요.")));
+}
 })();

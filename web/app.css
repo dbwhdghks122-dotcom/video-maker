@@ -1000,3 +1000,11 @@ body:has(.tl) .toasts { bottom: auto; top: calc(62px + env(safe-area-inset-top, 
   .shside { padding: 14px 18px; } .shrow { flex-direction: column; gap: 10px; } .shrow b { font-size: 52px; }
   .shbtn { flex-direction: column; } .shbtn .btn, .shbtn .tlopen { flex: none; width: 100%; }
 }
+
+/* ---------- v5.4 튜토리얼 */
+.tour-blk { cursor: pointer; }
+.tour-tip .tch { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 700; color: #a89484; } .tour-tip .tch span { font-weight: 600; font-variant-numeric: tabular-nums; }
+.tour-tip .go { min-height: 42px; white-space: nowrap; } .tour-tip .skip { white-space: nowrap; min-height: 42px; }
+.tour-tip .ft { margin-left: -58px; }
+.trow:disabled { opacity: .4; }
+body:has(.tour.on) .toasts { display: none; }
