@@ -2,6 +2,7 @@
 import datetime, os, re, shutil, sys, threading, time, traceback, urllib.parse
 
 import core, songs, yearpack, ai
+import api_class
 from api_photos import pre_analyze, schedule_auto_analyze
 from api_system import gpu_hint
 from app_state import DATA, DEFAULT_PROJ, MEDIA_EXT, S, VERSION, _dialog, _mc, _under, busy, in_app, job_view, lan_ip, lan_ips, media_count, open_path, proj_bases, run_job, trash_dir
@@ -68,9 +69,10 @@ def projects_list():
 def api_state(q, b):
     out = {"version": VERSION, "folder": S.folder, "name": os.path.basename(S.folder) if S.folder else None,
            "analyzed": bool(S.data), "job": job_view("main"), "aux": job_view("aux"), "lan": f"http://{lan_ip()}:{S.port}", "lan_all": [f"http://{i}:{S.port}" for i in lan_ips()],
-           "rev": S.rev, "speed": S.g.get("speed", {}), "gpu_hint": gpu_hint(), "ai": {k: ai.ok(k) for k in ("scene", "faces", "caption", "speech")}, "sizes": S.g.get("mbps", {}), "in_project": in_app(S.folder), "proj_missing": S.proj_missing}
+           "rev": S.rev, "speed": S.g.get("speed", {}), "gpu_hint": gpu_hint(), "ai": {k: ai.ok(k) for k in ("scene", "faces", "caption", "speech")}, "sizes": S.g.get("mbps", {}), "in_project": in_app(S.folder), "proj_missing": S.proj_missing, "klass": api_class.view()}
     if S.folder:
         out["style"] = S.pr["style"]
+        out["roster"] = S.pr.get("roster", [])
         out["files"] = media_count()
         out["range"] = S.pr.get("range")
         if S.data:
@@ -130,8 +132,7 @@ def api_project_new(q, b):
     if prev:
         try:
             old = core.load_project(prev[0]["path"])
-            S.pr["roster"] = old.get("roster", [])
-            for k2 in ("class_name", "theme", "aspect", "ending", "title", "subtitle", "title_font", "body_font", "quality", "tempo", "motion", "class_age",
+            for k2 in ("theme", "aspect", "ending", "title", "subtitle", "title_font", "body_font", "quality", "tempo", "motion",
                        "label_shape", "label_color", "act_pics"):
                 if k2 in old["style"]:
                     S.pr["style"][k2] = old["style"][k2]
@@ -145,9 +146,10 @@ def api_project_new(q, b):
                 S.g["story_default"] = True
                 S.g["kids_default"] = True
                 S.save_global()
-            S.save()
         except Exception:
-            pass
+            print(traceback.format_exc())
+    api_class.adopt(S.pr)               # 반 이름·명단은 '우리 반'에서
+    S.save()
     return api_state(q, b)
 
 
@@ -155,7 +157,11 @@ def api_project_open(q, b):
     p = b.get("path", "").strip().strip('"')
     if not os.path.isdir(p):
         raise RuntimeError("폴더를 찾을 수 없어요")
+    fresh = not os.path.exists(os.path.join(core.work_dir(p), "project.json"))
     S.open(p)
+    if fresh:
+        api_class.adopt(S.pr)
+        S.save()
     return api_state(q, b)
 
 

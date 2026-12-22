@@ -127,7 +127,7 @@ def picks_for(path):
     dates = [p["date"] for p in picks]
     return {"path": path, "name": name, "analyzed": bool(data), "total": total, "picks": picks,
             "start": dates[0][:10] if dates else "", "end": dates[-1][:10] if dates else "",
-            "class_name": pr.get("style", {}).get("class_name", ""), "roster": pr.get("roster", []), "style": pr.get("style", {})}
+            "class_name": pr.get("style", {}).get("class_name", ""), "roster": pr.get("roster", []), "klass_id": pr.get("klass_id"), "style": pr.get("style", {})}
 
 
 def summary(paths):
@@ -236,6 +236,8 @@ def create(paths, dest, progress=None, cancel=None):
         if ra and rb:
             st["then_now"] = {"a": ra, "b": rb}
     pr["roster"] = last["roster"]
+    if last.get("klass_id"):
+        pr["klass_id"] = last["klass_id"]
     pr["year_sources"] = [{"name": pk["name"], "path": pk["path"], "picks": len(pk["picks"])} for pk in packs]
     core.save_project(dest, pr)
     return dest

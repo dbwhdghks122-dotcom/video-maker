@@ -4,7 +4,7 @@ import os, shutil, threading, traceback
 import cv2
 import numpy as np
 
-import core, groups, planner, pics, ai
+import api_class, core, groups, planner, pics, ai
 from app_state import DATA, S, _mc, _under, busy, run_job, work_url
 
 
@@ -288,8 +288,10 @@ def api_names(q, b):
     for c, n in b.get("names", {}).items():
         core.set_cluster_name(S.data, S.pr, int(c), n.strip())
     S.save()
+    api_class.add_kids(b.get("names", {}).values())
     try:
-        core.learn_names(S.folder, S.data, S.pr)
+        if api_class.mine():            # 작년 반 영상을 다시 열어 고쳐도 올해 아이들 기억에 섞이지 않게
+            core.learn_names(S.folder, S.data, S.pr)
     except Exception as e:
         print("얼굴 기억 실패:", repr(e)[:200])
     return api_clusters(q, b)
@@ -314,8 +316,11 @@ def api_face_toggle(q, b):
 
 
 def api_roster(q, b):
-    S.pr["roster"] = [n.strip() for n in b.get("roster", []) if n.strip()]
-    S.save()
+    if api_class.mine():
+        api_class.api_class_save(q, {"kids": b.get("roster", [])})
+    else:
+        S.pr["roster"] = api_class.clean_names(b.get("roster", []))
+        S.save()
     return {"roster": S.pr["roster"]}
 
 
@@ -474,12 +479,34 @@ def look_later(items):
 
 
 def api_pick_log(q, b):
-    """선생님이 애매한 사진 중 고른 것 → 다음부터 그 취향을 조금씩 반영"""
+    """선생님이 선별이 필요한 사진 중 고른 것 → 다음부터 그 취향을 조금씩 반영"""
     byp = {it["path"]: it["id"] for it in S.data["items"]}
     ch = [byp[p] for p in b.get("chosen", []) if p in byp]
     ot = [byp[p] for p in b.get("others", []) if p in byp]
     n = core.learn_pick(S.data, ch, ot) if ch and ot else 0
     return {"ok": True, "n": n}
+
+
+BAD_WHY = ("눈 감은 친구가 있어요", "얼굴이 가려졌어요", "어두워요", "너무 밝아요", "얼굴이 조금 잘렸어요")
+
+
+def _note(sc, it, best):
+    """이 사진을 고른(안 고른) 까닭 한마디 → (말, 아쉬운 점인지)"""
+    me, top = sc.get(it["id"], {}), sc.get(best["id"], {})
+    why = me.get("why", [])
+    bad = [w for w in why if w in BAD_WHY]
+    if bad:
+        return bad[0], True
+    if it is best:
+        return (why[0] if why else "점수가 가장 높아요"), False
+    f, g = me.get("feats") or {}, top.get("feats") or {}
+    d = lambda k: g.get(k, 0) - f.get(k, 0)
+    cand = [(d("smile"), 0.25, "표정이 덜 밝아요"), (d("sharp"), 0.12, "조금 덜 선명해요"), (d("face"), 0.15, "얼굴이 조금 흐려요"),
+            (d("front"), 0.25, "카메라를 덜 봐요"), (d("size"), 0.15, "얼굴이 조금 작아요"), (d("many"), 0.15, "나온 친구가 적어요")]
+    cand = [(v / lim, t) for v, lim, t in cand if v > lim]
+    if cand:
+        return max(cand)[1], True
+    return "거의 똑같아요", False
 
 
 def api_cleanup(q, b):
@@ -534,7 +561,8 @@ def api_cleanup(q, b):
             drop = j > 0 and not only and not diff
             if j > 0 and only:
                 kept_kids |= only
-            rows.append({"path": it["path"], "thumb": work_url("thumbs", it["uid"] + ".jpg"),
+            note, bad = _note(sc, it, keep)
+            rows.append({"note": note, "bad": bad, "path": it["path"], "thumb": work_url("thumbs", it["uid"] + ".jpg"),
                          "mid": work_url("mid", it["uid"] + ".jpg"),
                          "score": sc.get(it["id"], {}).get("score", 0), "why": sc.get(it["id"], {}).get("why", []),
                          "keep": not drop, "best": j == 0, "only": bool(j > 0 and only), "diff": bool(diff), "rare": rare(it)})

@@ -808,3 +808,59 @@ video { width: 100%; border-radius: 14px; background: #000; display: block; max-
 .kv.on { background: var(--acc-soft); } .kv.on > span.ck2 { background: var(--acc); box-shadow: none; }
 .kv:disabled { opacity: .45; }
 .kv b { display: block; white-space: nowrap; }
+
+/* ---------- v5.1 우리 반 · 초안 · 구성 접기 */
+.classline { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; border: 0; cursor: pointer; background: var(--card); border-radius: var(--r); box-shadow: var(--sh); padding: 13px 14px; margin-bottom: 12px; }
+.sheet .classline { box-shadow: none; background: var(--acc-soft); }
+.classline .ic { width: 38px; height: 38px; border-radius: 12px; background: var(--acc-soft); color: var(--acc); display: grid; place-items: center; flex: none; }
+.sheet .classline .ic { background: #fff; }
+.classline .ic svg { width: 22px; height: 22px; }
+.classline b { display: block; font-size: 16px; }
+.classline small { color: var(--sub); font-size: 12.5px; }
+.classline .chev svg { width: 18px; height: 18px; color: var(--faint); }
+.newbtn { width: 100%; margin-bottom: 14px; }
+.hero.mini { padding: 14px 16px 6px; }
+.hero.mini .art { width: 72px; height: 72px; transform: scale(.76); transform-origin: 50% 0; margin-bottom: 2px; }
+.hero.mini h2 { font-size: 23px; margin-bottom: 5px; }
+.hero.mini p { margin-bottom: 10px; }
+.substeps div.ss { cursor: default; }
+.kidlist { background: var(--bg2); border-radius: 14px; padding: 12px; margin-bottom: 8px; }
+.kidlist .klh { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+.kidlist .klh:only-child, .kidlist .chips:empty { margin: 0; }
+.kidlist .klh small { color: var(--sub); font-size: 12px; }
+.kidlist .chip { background: #fff; }
+.kedit { display: flex; gap: 6px; width: 100%; align-items: center; }
+.kedit .input { flex: 1; min-width: 0; }
+.kedit .btn { flex: none; }
+.resetbtn { width: 100%; margin-top: 14px; color: var(--sub); }
+.draftbtn { margin-top: 10px; }
+.card.flat { box-shadow: none; background: var(--bg2); padding: 4px 14px; }
+.drow { display: flex; align-items: center; gap: 11px; padding: 12px 0; border-top: 1px solid var(--line); }
+.drow:first-child { border-top: 0; }
+.drow b { display: block; font-size: 14.5px; }
+.drow small { color: var(--sub); font-size: 12.5px; line-height: 1.4; display: block; }
+.drow .ci { width: 22px; height: 22px; border-radius: 50%; background: var(--warn-soft); color: var(--warn); font-size: 12px; font-weight: 800; display: grid; place-items: center; flex: none; }
+.drow .ci.ok { background: var(--ok-soft); color: var(--ok); }
+.drow input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--acc); flex: none; margin: 0; }
+.pick2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+.pick2 button { border: 2px solid var(--line); background: var(--card); border-radius: 16px; padding: 14px 10px; cursor: pointer; display: grid; justify-items: center; gap: 3px; }
+.pick2 button.on { border-color: var(--acc); background: var(--acc-soft); }
+.pick2 svg { width: 26px; height: 26px; color: var(--acc); }
+.pick2 small { color: var(--sub); font-size: 12px; }
+.lenmore { display: flex; align-items: center; width: 100%; margin-top: 12px; padding: 11px 13px; border: 0; border-radius: 12px; background: var(--bg2); color: var(--acc-ink); font-size: 13.5px; font-weight: 700; cursor: pointer; text-align: left; }
+.lenmore .grow { color: var(--text); font-weight: 600; }
+.actbox { background: var(--card); border-radius: 16px; box-shadow: var(--sh); margin-bottom: 8px; overflow: hidden; }
+.actbox .acth { display: flex; align-items: center; gap: 12px; width: 100%; border: 0; background: none; padding: 10px 12px; cursor: pointer; text-align: left; }
+.actbox .acth b { display: block; font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.actbox .acth .grow { min-width: 0; }
+.actbox .acth small { color: var(--sub); font-size: 12.5px; }
+.actbox .actt { display: flex; flex: none; width: 82px; }
+.actbox .actt img { width: 46px; height: 46px; object-fit: cover; border-radius: 10px; border: 2px solid #fff; background: var(--bg2); margin-right: -28px; }
+.actbox .acth .chev { flex: none; color: var(--faint); transition: transform .15s; transform: rotate(90deg); display: grid; }
+.actbox .acth .chev.up { transform: rotate(-90deg); }
+.actbox .acth .chev svg { width: 18px; height: 18px; }
+.actbox .slides { padding: 2px 10px 12px; }
+.actbox .sl { box-shadow: none; background: var(--bg2); }
+.sl.bookend.offb { opacity: .72; }
+.tnimg { width: 100%; border-radius: 14px; display: block; background: var(--bg2); min-height: 120px; }
+.pk .why.bad { background: rgba(176,78,0,.86); }

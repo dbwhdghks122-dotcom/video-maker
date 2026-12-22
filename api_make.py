@@ -1,7 +1,7 @@
 """구성·완성 탭: 구성표, 미리보기 그림, 영상 만들기, 아이별 영상, 활동별 폴더로 내보내기."""
 import datetime, hashlib, json, os, re, shutil, subprocess, threading, time, traceback
 
-import core, groups, planner, render, songs, songdb, ai
+import api_class, core, groups, planner, render, songs, songdb, ai
 from api_photos import item_view
 from api_songs import auto_songs
 from app_state import DATA, S, _under, busy, media_url, run_job, work_url
@@ -63,6 +63,8 @@ def api_plan(q, b):
             "hidden_out": P.get("hidden_out", 0), "privacy": P.get("privacy", {}), "blurred": len(P.get("blur") or {}),
             "aspect": P.get("aspect", "16:9"), "auto_aspect": P.get("auto_aspect", "16:9"),
             "year": bool(S.pr["style"].get("year")),
+            "kid_tn": {"on": bool(P.get("kid_tn")), "dur": sum(p["dur"] for p in P.get("kid_tn") or []),
+                       "pages": [[{"name": c["name"], "la": c["la"], "lb": c["lb"], "a": bool(c["a"])} for c in p["kids"]] for p in P.get("kid_tn") or []]},
             "then_now": ({"dur": P["then_now"]["dur"], "la": P["then_now"]["la"], "lb": P["then_now"]["lb"],
                           "a": work_url("thumbs", P["then_now"]["a"]["uid"] + ".jpg"), "b": work_url("thumbs", P["then_now"]["b"]["uid"] + ".jpg")}
                          if P.get("then_now") else None)}
@@ -71,8 +73,15 @@ def api_plan(q, b):
 def api_style(q, b):
     st = S.pr["style"]
     for k, v in b.items():
-        if k in core.PROJECT_DEFAULTS["style"]:
+        if k in core.PROJECT_DEFAULTS["style"] and k not in ("class_name", "class_age"):
             st[k] = v
+    for k, k2 in (("class_name", "name"), ("class_age", "age")):       # 반 이름·나이는 '우리 반'에도 같이
+        if k in b:
+            if api_class.mine():
+                S.g["klass"][k2] = (b[k] or "").strip()
+                S.pr["klass_id"] = S.g["klass"]["id"]
+                S.save_global()
+            st[k] = b[k]
     S.save()
     return {"style": st}
 # ---------------------------------------------------------------- 그림
@@ -203,6 +212,7 @@ def api_still(q):
 # ---------------------------------------------------------------- 만들기
 def api_render(q, b):
     preview = bool(b.get("preview"))
+    draft = bool(b.get("draft")) and not preview      # 초안: 자동으로 정한 그대로, 작은 화질로 빨리
     pfrom = b.get("from")
     pfrom = int(pfrom) if (preview and pfrom is not None) else None
     auto_n = 0
@@ -216,13 +226,13 @@ def api_render(q, b):
     if preview:
         out = os.path.join(core.work_dir(folder), "미리보기.mp4")
     else:
-        out = os.path.join(S.out_dir(), f"{name}_{datetime.datetime.now().strftime('%m%d_%H%M')}.mp4")
+        out = os.path.join(S.out_dir(), f"{name}_{datetime.datetime.now().strftime('%m%d_%H%M')}{'_초안' if draft else ''}.mp4")
 
     def job(j):
         def prog(i, tot):
             j["progress"], j["total"] = i, max(1, tot)
         t0 = time.time()
-        q = pr["style"].get("quality", "kakao")
+        q = "small" if draft else pr["style"].get("quality", "kakao")
         try:          # AI(오린 스티커·선명한 사진)를 미리 만들어 둠 — 없으면 건너뜀
             sl = P["slides"] if not preview else P["slides"][(pfrom or 0):(pfrom or 0) + 12]
             def aprog(i, n):
@@ -247,7 +257,7 @@ def api_render(q, b):
         r["url"] = media_url(out)
         r["download"] = media_url(out, dl=True)
         r["name"] = os.path.basename(out)
-        r["preview"] = preview
+        r["preview"], r["draft"] = preview, draft
         if not preview and q == "kakao" and r.get("mb") and r["mb"] > KAKAO_MB:
             try:
                 j["msg"] = "카톡용으로 나누는 중"
@@ -255,7 +265,7 @@ def api_render(q, b):
             except Exception as e:
                 print("나누기 실패:", e)
         j["result"] = r
-    run_job("preview" if preview else "render", job, "미리보기" if preview else "영상 만들기")
+    run_job("preview" if preview else "render", job, "미리보기" if preview else "초안 만들기" if draft else "영상 만들기")
     return {"ok": True, "auto_songs": auto_n}
 # ---------------------------------------------------------------- 긴 영상 나누기 (카톡 300MB)
 KAKAO_MB = 295
@@ -289,6 +299,14 @@ def split_for_kakao(path, P, mb, n=None):
 
 
 # ---------------------------------------------------------------- 활동별 폴더로 내보내기 (고른 사진만)
+ALBUM_MAX = 100          # 키즈노트 앨범에 한 번에 올릴 수 있는 사진 수
+
+
+def _same(o, st):
+    have = os.stat(o)
+    return have.st_size == st.st_size and abs(have.st_mtime - st.st_mtime) < 3
+
+
 def _free_name(d, src):
     """폴더 d에 넣을 이름. 같은 사진이 이미 있으면 None, 이름만 같은 다른 사진이면 뒤에 번호."""
     st = os.stat(src)
@@ -297,41 +315,69 @@ def _free_name(d, src):
         o = os.path.join(d, base + (f"_{k}" if k > 1 else "") + ext)
         if not os.path.exists(o):
             return o
-        have = os.stat(o)
-        if have.st_size == st.st_size and abs(have.st_mtime - st.st_mtime) < 3:
+        if _same(o, st):
             return None
     return None
 
 
+def _export_sets(by):
+    """[(폴더 이름, 사진들)] — by: act 활동별 / kid 아이별"""
+    if by == "kid":
+        kidx = planner.kid_index(S.data, S.pr)
+        cfg = S.pr.get("items", {})
+        its = [it for it in S.data["items"] if it["kind"] == "photo" and core.in_range(S.pr, it) and not (cfg.get(it["path"]) or {}).get("off")]
+        kids = core.children(S.data, S.pr)
+        order = [k for k in S.pr.get("roster", []) if k in kids] + [k for k in kids if k not in S.pr.get("roster", [])]
+        return [(songs.safe(k).strip(), [it for it in its if k in kidx.get(it["id"], {})]) for k in order]
+    out = []
+    for g in groups.build(S.data, S.scene, S.pr):
+        d0 = datetime.datetime.fromisoformat(g["start"])
+        name = songs.safe(g["name"] or g.get("label") or g.get("auto_name") or "활동").strip()
+        out.append((f"{d0.month:02d}.{d0.day:02d}_{name}", g["active"]))
+    return out
+
+
 def api_export(q, b):
+    """고른 사진만 폴더로. split이면 100장씩 나눠 담음 (키즈노트 앨범 한 번에 올리는 한도)"""
     if not S.data:
         raise RuntimeError("사진을 먼저 분석해 주세요")
-    dest = (b.get("path") or "").strip() or os.path.join(S.out_dir(), "활동별 사진")
-    folder, G = S.folder, groups.build(S.data, S.scene, S.pr)
+    by = "kid" if b.get("by") == "kid" else "act"
+    sets = [(n, sorted(its, key=lambda x: x["date"])) for n, its in _export_sets(by) if its]
+    if not sets:
+        raise RuntimeError("먼저 '아이' 탭에서 얼굴에 이름을 붙여주세요" if by == "kid" else "내보낼 사진이 없어요")
+    dest = (b.get("path") or "").strip() or S.out_dir()
+    dest = os.path.join(dest, "아이별 사진" if by == "kid" else "활동별 사진")
+    folder, split = S.folder, b.get("split", True)
 
     def job(j):
-        j["total"] = max(1, sum(len(g["active"]) for g in G))
-        k = n = 0
-        made = []
-        for g in G:
-            d0 = datetime.datetime.fromisoformat(g["start"])
-            name = songs.safe(g["name"] or g.get("label") or g.get("auto_name") or "활동").strip()
-            d = os.path.join(dest, f"{d0.month:02d}.{d0.day:02d}_{name}")
-            os.makedirs(d, exist_ok=True)
-            made.append(d)
-            for it in sorted(g["active"], key=lambda x: x["date"]):
-                if S.cancel_flags["main"]:
-                    raise InterruptedError()
-                src = os.path.join(folder, it["path"])
-                k += 1
-                j["progress"] = k
-                o = _free_name(d, src)
-                if o:
-                    shutil.copy2(src, o)      # 사본이라 여기서 고치거나 지워도 원본은 그대로
-                    n += 1
-        j["result"] = {"folders": len(made), "files": n, "dest": dest}
-        j["msg"] = f"{len(made)}개 폴더에 {n}장"
-    run_job("export", job, "활동별 폴더로 내보내기")
+        j["total"] = max(1, sum(len(its) for _, its in sets))
+        k = n = made = 0
+        for name, its in sets:
+            size = ALBUM_MAX if split else len(its)
+            parts = [its[i:i + size] for i in range(0, len(its), size)]
+            dirs = [os.path.join(dest, name if len(parts) == 1 else f"{name} ({i + 1})") for i in range(len(parts))]
+            have = {}                       # 전에 내보낸 사진이 다른 묶음 폴더에 있으면 또 넣지 않음
+            for d in {os.path.join(dest, name)} | {os.path.join(dest, x) for x in (os.listdir(dest) if os.path.isdir(dest) else []) if re.fullmatch(re.escape(name) + r" \(\d+\)", x)}:
+                if os.path.isdir(d):
+                    for e in os.scandir(d):
+                        have.setdefault((e.stat().st_size, int(e.stat().st_mtime)), e.path)
+            for d, part in zip(dirs, parts):
+                os.makedirs(d, exist_ok=True)
+                made += 1
+                for it in part:
+                    if S.cancel_flags["main"]:
+                        raise InterruptedError()
+                    src = os.path.join(folder, it["path"])
+                    k += 1
+                    j["progress"] = k
+                    st = os.stat(src)
+                    o = None if (st.st_size, int(st.st_mtime)) in have else _free_name(d, src)
+                    if o:
+                        shutil.copy2(src, o)      # 사본이라 여기서 고치거나 지워도 원본은 그대로
+                        n += 1
+        j["result"] = {"folders": made, "files": n, "same": k - n, "dest": dest, "by": by}
+        j["msg"] = f"{made}개 폴더에 {n}장"
+    run_job("export", job, "아이별 폴더로 내보내기" if by == "kid" else "활동별 폴더로 내보내기")
     return {"ok": True, "dest": dest}
 
 
@@ -373,7 +419,7 @@ def api_kid_videos(q, b):
             given = name[1:] if len(name) == 3 and re.fullmatch(r"[가-힣]{3}", name) else name   # 김하늘 → 하늘이의
             call = given + ("이" if re.fullmatch(r"[가-힣]+", given) and core.has_batchim(given) else "")
             st.update({"title": f"{call}의 {{계절}} 이야기", "auto_len": False, "target": max(40, min(100, len(keep) * 3.2)),
-                       "credits": False, "chapters": True, "then_now": {}})
+                       "credits": False, "chapters": True, "then_now": {}, "kid_tn": False})
             pr["roster"] = [name]
             P = planner.plan(folder, data, S.scene, pr)
             if P.get("empty"):

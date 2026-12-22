@@ -3,7 +3,7 @@ import gzip, json, mimetypes, os, secrets, sys, threading, time, traceback, urll
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pics
-import api_make as mk, api_photos as ph, api_project as pj, api_songs as sg, api_system as sy
+import api_class as kl, api_make as mk, api_photos as ph, api_project as pj, api_songs as sg, api_system as sy
 from app_state import APP, DATA, S, _under, busy, lan_ip      # noqa: F401  (busy, lan_ip는 main.py가 씀)
 
 WEB = os.path.join(APP, "web")
@@ -48,6 +48,11 @@ POST = {
     "/api/pick": (pj.api_pick, "", 0),
     "/api/open_path": (pj.api_open_path, "", 0),
     "/api/ping": (pj.api_ping, "", 0),
+    # 우리 반
+    "/api/class": (kl.api_class, "", 0),
+    "/api/class/save": (kl.api_class_save, "", 1),
+    "/api/class/reset": (kl.api_class_reset, "", 1),
+    "/api/class/restore": (kl.api_class_restore, "", 1),
     # 사진·아이
     "/api/analyze": (ph.api_analyze, "project", 0),
     "/api/cancel": (ph.api_cancel, "", 0),

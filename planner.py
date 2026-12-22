@@ -60,6 +60,41 @@ def base_score(it, fl):
 ASPECT_R = {"16:9": 16 / 9, "4:3": 4 / 3, "1:1": 1.0, "3:4": 3 / 4, "9:16": 9 / 16}
 
 
+KID_TN_DAYS = 120         # 이보다 긴 기간이면 '아이별 그때 · 지금'을 저절로 넣음
+KID_TN_DUR = 5.6          # 한 화면(아이 3~4명) 보여주는 시간
+
+
+def kid_then_now(its, kidx, order, per):
+    """아이마다 처음 무렵 / 마지막 무렵에서 얼굴이 가장 잘 나온 사진 한 장씩. 한 화면에 per명."""
+    cells = []
+    for name in order:
+        fs = sorted(((it, kidx[it["id"]][name]) for it in its if it["kind"] == "photo" and name in kidx.get(it["id"], {})), key=lambda x: x[0]["date"])
+        if not fs:
+            continue
+
+        def good(x):
+            it, f = x
+            bx = f["box"]
+            cut = bx[0] < 0.01 or bx[1] < 0.01 or bx[0] + bx[2] > 0.99 or bx[1] + bx[3] > 0.99
+            return min(0.22, math.sqrt(bx[2] * bx[3])) * min(1.0, f.get("fsharp", 50) / 60) * f.get("score", 1) / max(1, len(kidx[it["id"]])) ** 0.3 * (0.5 if cut else 1)
+        d0, d1 = _dt(fs[0][0]), _dt(fs[-1][0])
+        w = max(14, (d1 - d0).days * 0.25)
+        a = max((x for x in fs if (_dt(x[0]) - d0).days <= w), key=good)
+        z = max((x for x in fs if (d1 - _dt(x[0])).days <= w), key=good)
+        da, dz = _dt(a[0]), _dt(z[0])
+        if (dz - da).days < 21:             # 한때만 나온 아이도 빠지지 않게 한 장으로
+            a, z = None, max(fs, key=good)
+        same = a and (da.year, da.month) == (dz.year, dz.month)
+        lab = lambda d: f"{d.month}.{d.day}" if same else f"{d.month}월"
+        cells.append({"name": name, "a": a and {"it": a[0], "box": a[1]["box"]}, "b": {"it": z[0], "box": z[1]["box"]},
+                      "la": lab(da) if a else "", "lb": lab(_dt(z[0]))})
+    if not any(c["a"] for c in cells):
+        return []
+    n = math.ceil(len(cells) / per)
+    cut = [round(len(cells) * i / n) for i in range(n + 1)]
+    return [{"kids": cells[cut[i]:cut[i + 1]], "dur": KID_TN_DUR} for i in range(n)]
+
+
 def auto_aspect(items):
     """사진 모양에 가장 잘 맞는 화면 (빈 곳이 가장 적은 것). 가로 4:3 사진이 많으면 4:3."""
     rs = [it["w"] / it["h"] for it in items if it.get("w") and it.get("h")]
@@ -119,8 +154,6 @@ def plan(folder, data, scene, pr):
         a_, b_ = byp.get(tn["a"]), byp.get(tn["b"])
         if a_ and b_:
             then_now = {"a": a_, "b": b_, "dur": 6.5, "la": f"{_dt(a_).month}월", "lb": f"{_dt(b_).month}월"}
-    E = credits + message + (then_now["dur"] if then_now else 0.0)
-
     # ---------- 넣을 사진
     active = []
     hidden_out = 0
@@ -135,6 +168,21 @@ def plan(folder, data, scene, pr):
     clip_time = sum(min(CLIP_MAX, max(3.0, it.get("dur", 4) - 0.3)) for it in clips)
     if photos_n + len(clips) == 0:
         return {"empty": True, "groups": G, "songs": S, "warnings": ["사진이 없어요"], "total": 0, "slides": []}
+    asp = style.get("aspect") or "16:9"
+    auto_asp = auto_aspect([it for its in active for it in its])
+    if asp == "auto":
+        asp = auto_asp
+
+    # ---------- 아이별 그때 · 지금 (기간이 길면 저절로)
+    kid_tn, want = [], style.get("kid_tn")
+    if want is None:
+        ds = [it["date"] for its in active for it in its]
+        want = (datetime.datetime.fromisoformat(max(ds)) - datetime.datetime.fromisoformat(min(ds))).days >= KID_TN_DAYS
+    if want and kids_order:
+        kid_tn = kid_then_now([it for its in active for it in its], kidx, kids_order, 4 if ASPECT_R.get(asp, 1.78) >= 1.0 else 3)
+        if not kid_tn and style.get("kid_tn"):
+            warnings.append("'아이별 그때 · 지금'은 사진 기간이 3주보다 길어야 나와요.")
+    E = credits + message + (then_now["dur"] if then_now else 0.0) + sum(p["dur"] for p in kid_tn)
 
     # ---------- 영상 길이: 기본은 '사진 수'로 자연스럽게 (사진 전부 넣기 → 보통 7~9분)
     auto = bool(style.get("auto_len", True))
@@ -493,12 +541,10 @@ def plan(folder, data, scene, pr):
             s["low"] = bool(s["weight"] < mean_w * 0.5)
             s["weight"] = round(float(s["weight"]), 2)
     dates = [it["date"] for g in G for it in g["active"]]
-    asp = style.get("aspect") or "16:9"
-    auto_asp = auto_aspect([it for its in active for it in its])
-    return {"empty": False, "aspect": auto_asp if asp == "auto" else asp, "auto_aspect": auto_asp,
+    return {"empty": False, "aspect": asp, "auto_aspect": auto_asp,
             "groups": G, "slides": slides, "songs": S, "tracks": tracks, "sections": sections,
             "intro": new_bounds[0], "end_start": end_start, "credits": credits, "message": message, "total": T,
-            "then_now": then_now,
+            "then_now": then_now, "kid_tn": kid_tn,
             "kids": kids_order, "stats": [stats[k] for k in kids_order] if kids_order else [],
             "period": core.period_text(dates), "season": core.season_of(dates), "warnings": warnings,
             "counts": {"photos": photos_n, "clips": len(clips), "slides": len(slides),

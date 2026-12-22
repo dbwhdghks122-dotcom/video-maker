@@ -835,6 +835,8 @@ class Builder3:
             sc.append(("slide", k, u["dur"]))
         if P.get("then_now"):
             sc.append(("thennow", None, P["then_now"]["dur"]))
+        for k, pg in enumerate(P.get("kid_tn") or []):
+            sc.append(("kidtn", k, pg["dur"]))
         if P["credits"]:
             sc.append(("credits", None, P["credits"]))
         if P["message"]:
@@ -994,6 +996,8 @@ class Builder3:
             return Montage(ctx, self.thumbs(), lines, dur, ov, panel=ctx.th["bg"] in ("paper", "notebook"))
         if kind == "thennow":
             return self.compose_thennow(self.P["then_now"], dur)
+        if kind == "kidtn":
+            return self.compose_kidtn(self.P["kid_tn"][arg], dur, arg)
         if kind == "credits":
             return Credits(ctx, self.kid_faces(), dur)
         if kind == "message":
@@ -1353,6 +1357,65 @@ class Builder3:
             arrow = kcards.sticker("heart", int(min(W, H) * 0.09))
             paste_rgba(comp, arrow, ox + W / 2 - arrow.width / 2, top + (bot - top) * 0.45 - arrow.height / 2)
         paste_rgba(comp, banner, ox + (W - banner.width) / 2, oy + H * 0.035)
+        sc = ZoomComp(ctx, comp, dur, zin=True, drift=(0, 0))
+        sc.cap_baked = True
+        sc.no_chapter = True
+        return sc
+
+    def face_square(self, c, side):
+        """아이 얼굴을 가운데 둔 네모 사진 (어깨까지 보이게)"""
+        img = self.load(c["it"], 1600)
+        ih, iw = img.shape[:2]
+        bx = c["box"]
+        s = int(min(max(bx[2] * iw, bx[3] * ih) * 2.15, iw, ih))
+        cx, cy = (bx[0] + bx[2] / 2) * iw, (bx[1] + bx[3] * 0.62) * ih
+        x0, y0 = int(min(max(cx - s / 2, 0), iw - s)), int(min(max(cy - s / 2, 0), ih - s))
+        crop = img[y0:y0 + s, x0:x0 + s]
+        return cv2.resize(crop, (side, side), interpolation=cv2.INTER_AREA if s > side else cv2.INTER_CUBIC)
+
+    def compose_kidtn(self, pg, dur, k):
+        """아이별 그때 · 지금: 한 화면에 아이 3~4명, 처음 무렵 얼굴 → 마지막 무렵 얼굴"""
+        ctx = self.ctx
+        W, H = ctx.W, ctx.H
+        Z = ctx.Z(1.04)
+        cw, ch = int(W * Z), int(H * Z)
+        ox, oy = (cw - W) / 2, (ch - H) / 2
+        key = self.season_key("")
+        comp = kcards.background(cw, ch, key, 47 + k)
+        font = ctx.tf if ctx.tf.endswith(".ttf") else "Jua-Regular.ttf"
+        banner = kcards.title_banner("그때 그리고 지금", key, W, H, font, 0.8, self.label_shape(None, "thennow"), self.label_color())
+        kids = pg["kids"]
+        n = len(kids)
+        cols = 1 if W / H < 0.95 or n <= 1 else 2
+        rows = math.ceil(n / cols)
+        top = oy + H * 0.03 + banner.height + H * 0.01
+        aw, ah = W * 0.95 / cols, (oy + H * 0.975 - top) / rows
+        nst = Stack(font, max(16, int(min(ah * 0.13, aw * 0.075))))
+        lst = Stack(font, max(12, int(nst.size * 0.62)))
+        ink = kcards.DECO[key]["title"][0] if key in kcards.DECO else (88, 64, 50)
+        for i, c in enumerate(kids):
+            r_, c_ = divmod(i, cols)
+            in_row = min(cols, n - r_ * cols)
+            cx = ox + W / 2 + (c_ - (in_row - 1) / 2) * aw
+            y0 = top + r_ * ah
+            nm, _ = text_image([(c["name"], nst, ink + (255,))], pad=0)
+            nm = pill(nm, (255, 255, 255, 240), int(nst.size * 0.7), int(nst.size * 0.22), shadow=True, U=ctx.U)
+            gap = aw * 0.035
+            side = int(min(aw * 0.44, ah * 0.93 - nm.height * 0.8))
+            cy = y0 + nm.height * 0.55 + side / 2
+            pics = ([(c["a"], c["la"], -1)] if c["a"] else []) + [(c["b"], c["lb"], 1 if c["a"] else 0)]
+            for src, lab, pos in pics:
+                card = framed(ctx, self.face_square(src, side), "round", None, 0)
+                px = cx + pos * (side + gap) / 2
+                paste_rgba(comp, card, px - card.width / 2, cy - card.height / 2)
+                li, _ = text_image([(lab, lst, (255, 255, 255, 255))], pad=0)
+                li = pill(li, (60, 44, 36, 190), int(lst.size * 0.55), int(lst.size * 0.2), U=ctx.U)
+                paste_rgba(comp, li, px - li.width / 2, cy + side / 2 - li.height * 1.12)
+            if c["a"]:
+                ht = kcards.sticker("heart", int(side * 0.24))
+                paste_rgba(comp, ht, cx - ht.width / 2, cy - ht.height / 2)
+            paste_rgba(comp, nm, cx - nm.width / 2, y0 - nm.height * 0.08)
+        paste_rgba(comp, banner, ox + (W - banner.width) / 2, oy + H * 0.02)
         sc = ZoomComp(ctx, comp, dur, zin=True, drift=(0, 0))
         sc.cap_baked = True
         sc.no_chapter = True
@@ -1892,7 +1955,7 @@ def still3(folder, data, pr, P, which, width=900, index=None, sample_caption="�
     else:
         if which not in kinds:
             which = "intro"
-        i = kinds.index(which)
+        i = kinds.index(which) + (min(index or 0, kinds.count(which) - 1) if which == "kidtn" else 0)
         fr = B.build(i).frame(B.scenes[i][2] - 0.2 + FADE * 0.5)
     fr = ctx.finish(fr)
     return cv2.imencode(".jpg", fr, [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()

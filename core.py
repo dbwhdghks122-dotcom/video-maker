@@ -607,7 +607,8 @@ PROJECT_DEFAULTS = {
         "ending": "한 계절 동안 함께해서 정말 행복했어요.\n늘 믿고 보내주셔서 감사합니다.\n\n- {반} 선생님 드림 -",
         "auto_len": True, "target": 480, "months": True, "cover": "", "beat_sync": True, "chapters": True, "credits": True, "captions_on": True,
         "videos": True, "enhance": True, "quality": "kakao", "out_dir": "",
-        "year": False, "then_now": {}, "label_shape": "auto", "label_color": "", "act_pics": True,
+        "year": False, "then_now": {}, "kid_tn": None,     # 아이별 그때·지금: None=자동(기간이 4달 넘으면) / True / False
+         "label_shape": "auto", "label_color": "", "act_pics": True,
     },
 }
 
@@ -788,6 +789,18 @@ def learn_names(folder, data, pr):
         store[nm] = {"v": [round(float(x), 5) for x in v], "t": now, "class": pr.get("style", {}).get("class_name", "")}
     write_json(KID_STORE, store)
     return len(by)
+
+
+def edit_kid_store(renames, gone):
+    """명단에서 이름을 고치거나 뺀 아이: 얼굴 기억도 맞춤"""
+    if not renames and not gone:
+        return
+    store = _load_kids_store()
+    out = {}
+    for nm, v in store.items():
+        if nm not in gone:
+            out[renames.get(nm, nm)] = v
+    write_json(KID_STORE, out)
 
 
 def auto_names(folder, data, pr, min_count=2):
