@@ -44,7 +44,9 @@ def api_state(q, b):
             out["photos"] = sum(1 for i in inr if i["kind"] == "photo")
             out["videos"] = sum(1 for i in inr if i["kind"] == "video")
             out["outside"] = len(S.data["items"]) - len(inr)
-            out["new_files"] = max(0, out["files"] - len(S.data["items"]))
+            bad = S.data.get("bad") or []
+            out["bad"] = bad
+            out["new_files"] = max(0, out["files"] - len(S.data["items"]) - len(bad))
             out["kids"] = len(core.children(S.data, S.pr))
             out["songs"] = len(S.pr.get("songs", []))
     return out

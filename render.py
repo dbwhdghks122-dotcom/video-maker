@@ -6,11 +6,11 @@ import numpy as np
 import cv2
 from PIL import Image, ImageDraw, ImageFilter
 
-import core, audio
+import core, audio, looks
 from textkit import Stack, Layer, text_image, wrap
 
 FPS = 30
-FADE = 0.7
+FADE = looks.FADE
 INTRO = 4.6
 ASPECTS = {"16:9": (1920, 1080), "9:16": (1080, 1920), "1:1": (1080, 1080), "4:3": (1440, 1080), "3:4": (1080, 1440)}
 QUALITY = {"high": (1.0, 20), "kakao": (2 / 3, 23)}
@@ -110,6 +110,7 @@ class Ctx:
         self.landscape = self.W > self.H * 1.1
         self.portrait = self.H > self.W * 1.1
         self.motion = bool(style.get("motion", False))   # 기본: 화면이 멈춰 있음 (확대/이동 없음)
+        self.zdir = None                                 # 화면마다 정한 움직임: True 커지기 / False 작아지기
         self.tf = style.get("title_font") or self.th["title_font"]
         self.bf = style.get("body_font") or self.th["body_font"]
         self._bg = {}
@@ -419,12 +420,13 @@ class ZoomComp(Scene):
     def __init__(self, ctx, comp, dur, zin=True, drift=(0.0, 0.0)):
         super().__init__(dur)
         self.moving = ctx.motion
-        self.ctx, self.comp, self.zin, self.drift = ctx, comp, zin, drift
+        self.ctx, self.comp, self.drift = ctx, comp, drift
+        self.zin = zin if ctx.zdir is None else ctx.zdir
 
     def base(self, u):
         W, H = self.ctx.W, self.ctx.H
         ch, cw = self.comp.shape[:2]
-        if not self.ctx.motion:
+        if not self.moving:
             if (cw, ch) == (W, H):
                 return self.comp.copy()
             s = min(W / cw, H / ch)
@@ -460,7 +462,7 @@ class KenBurns(Scene):
         z = 1.13
         a = self._rect(fx, fy - rh * 0.06, rw, rh, iw, ih)
         b = self._rect(fx, fy - rh * 0.05, rw / z, rh / z, iw, ih)
-        self.r0, self.r1 = (a, b) if zin else (b, a)
+        self.r0, self.r1 = (a, b) if (zin if ctx.zdir is None else ctx.zdir) else (b, a)
         if not ctx.motion:
             self.r0 = self.r1 = a
 
@@ -477,11 +479,21 @@ class KenBurns(Scene):
         return cv2.warpAffine(self.img, M, (self.ctx.W, self.ctx.H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
 
 
+def clip_rect(it, c, theme, aspect):
+    """동영상이 화면에서 놓이는 네모 [x, y, w, h] (0~1). Clip이 그리는 자리와 같음 → 편집 화면에서 진짜 동영상을 같은 곳에 틀기"""
+    th = THEMES.get(theme) or THEMES["warm"]
+    W, H = ASPECTS.get(aspect) or ASPECTS["16:9"]
+    w, h = looks.dims(it, c)
+    s = max(W * 1.03 / w, H * 1.03 / h) if th["full"] and not is_mismatch(it, W, H, c) else min(W * 0.9 / w, H * 0.86 / h)
+    return [round((1 - w * s / W) / 2, 4), round((1 - h * s / H) / 2, 4), round(w * s / W, 4), round(h * s / H, 4)]
+
+
 class Clip(Scene):
     moving = True
 
-    def __init__(self, ctx, path, start, dur, lut, grade, full, first):
+    def __init__(self, ctx, path, start, dur, lut, grade, full, first, cfg=None, spd=1.0):
         super().__init__(dur)
+        self.tune = (cfg or {}).get("tune")
         self.ctx, self.lut, self.grade, self.full = ctx, lut, grade, full
         W, H = ctx.W, ctx.H
         fh, fw = first.shape[:2]
@@ -515,19 +527,21 @@ class Clip(Scene):
             for cx, cy in ((rad, rad), (w_ - rad - 1, rad), (rad, h_ - rad - 1), (w_ - rad - 1, h_ - rad - 1)):
                 cv2.circle(fm, (cx, cy), rad, 255, -1, cv2.LINE_AA)
             self.mask = fm > 127
-        self.reader = core.VideoReader(path, start, dur + FADE, FPS, size)
+        self.reader = self.reading(path, start, dur + FADE, FPS, size, looks.video_filter(cfg), spd)
         self.n = 0
         self.frame0 = cv2.resize(first, size)
+
+    def reading(self, *a):
+        return core.VideoReader(*a)
 
     def base(self, u):
         W, H = self.ctx.W, self.ctx.H
         want = int(u * FPS)
-        fr = None
-        while self.n <= want:
-            fr = self.reader.read()
+        while self.reader and self.n <= want:
+            self.reader.read()
             self.n += 1
-        fr = self.reader.last if self.reader.last is not None else self.frame0
-        fr = apply_grade(fr, self.lut, self.grade)
+        fr = self.reader.last if self.reader and self.reader.last is not None else self.frame0
+        fr = looks.tune(apply_grade(fr, self.lut, self.grade), self.tune)
         fh, fw = fr.shape[:2]
         if self.full:
             y0, x0 = (fh - H) // 2, (fw - W) // 2
@@ -541,13 +555,23 @@ class Clip(Scene):
         return out
 
     def close(self):
-        self.reader.close()
+        if self.reader:
+            self.reader.close()
+
+
+class ClipStill(Clip):
+    """동영상 화면의 정지 그림: 영상에 나올 모양(테두리·배경) 그대로 첫 장면만"""
+    moving = False
+
+    def reading(self, *a):
+        return None
 
 
 # ---------------------------------------------------------------- 4컷 템플릿
 # 가로 화면 기준 단위 좌표 (x, y, w, h). 세로 화면에서는 가로세로를 바꿔서 씀.
-def is_mismatch(item, W, H):
-    a = (item["w"] / item["h"]) / (W / H)
+def is_mismatch(item, W, H, cfg=None):
+    w, h = looks.dims(item, cfg)
+    a = (w / h) / (W / H)
     return a < 0.7 or a > 1.45
 
 
@@ -863,17 +887,44 @@ class Builder3:
             it = u["items"][0]
             if icfg.get(it["path"], {}).get("sound") is False:
                 continue
-            vd = it.get("dur", 4)
-            start = max(0.0, min(vd / 2 - (dur + FADE) / 2, vd - dur - FADE))
-            L = min(dur + FADE * 0.6, max(0.5, vd - start))
-            info = audio.clip_loudness(self.path(it), start, L)
-            if not info or not info["has"]:
+            vol = int(self.cfg(it).get("vol", 100))
+            if vol <= 0:
                 continue
-            out.append({"path": self.path(it), "ss": round(float(start), 3), "len": round(float(L), 3),
-                        "at": round(float(self.starts[i]) + FADE * 0.5, 3), "gain": info["gain"]})
+            vd, start, spd = it.get("dur", 4), u["in"], u["spd"]
+            L = min(dur + FADE * 0.6, max(0.5, (vd - start) / spd))
+            info = audio.clip_loudness(self.path(it), start, L * spd)
+            if not info or not (info["has"] or "vol" in self.cfg(it)):       # 잡음뿐이면 빼지만, 크기를 직접 정했으면 꼭 넣음
+                continue
+            out.append({"path": self.path(it), "ss": round(float(start), 3), "len": round(float(L), 3), "spd": spd,
+                        "at": round(float(self.starts[i]) + FADE * 0.5, 3), "gain": info["gain"] + 20 * math.log10(vol / 100)})
         return out
 
+    def voice_sounds(self):
+        """넣은 목소리·소리 파일"""
+        return [{"path": v["file"], "ss": 0.0, "len": v["len"], "at": v["at"], "gain": 20 * math.log10(v["vol"] / 100), "ready": True}
+                for v in self.P.get("voices") or [] if v["vol"] > 0 and v["len"] > 0.2 and os.path.exists(v["file"])]
+
+    def cfg(self, it):
+        """이 사진(또는 복사한 화면)에 정해 둔 설정"""
+        return self.pr.get("items", {}).get(it.get("xk") or it["path"]) or {}
+
+    def center(self, it):
+        """확대했을 때 볼 곳을 안 정했으면 얼굴 쪽으로"""
+        fs = [f for f in self.P["fidx"].get(it["id"], []) if f.get("t") is None]
+        if not fs:
+            return None
+        b = max(fs, key=lambda f: f["box"][2] * f["box"][3])["box"]
+        return looks._fwd(self.cfg(it), b[0] + b[2] / 2, b[1] + b[3] / 2)
+
     def load(self, it, max_side):
+        """영상에 나올 모습 그대로의 사진 (색·돌리기·확대까지)"""
+        c = self.cfg(it)
+        if not c:
+            return self.photo(it, max_side)
+        z = min(3.0, float(c.get("zoom") or 1))
+        return looks.tune(looks.turn(self.photo(it, int(max_side * z)), c, self.center(it)), c.get("tune"))
+
+    def photo(self, it, max_side):
         sr = os.path.join(core.work_dir(self.folder), "sr", it["uid"] + ".jpg")
         if max_side > 1300 and os.path.exists(sr):     # AI로 선명하게 키워 둔 사본
             img = core.load_image(sr, max_side)
@@ -916,8 +967,11 @@ class Builder3:
         return img
 
     def focus(self, it):
-        f = self.pr.get("items", {}).get(it["path"], {}).get("focus")
-        return f if isinstance(f, (list, tuple)) and len(f) == 2 else None
+        c = self.cfg(it)
+        f = c.get("focus")
+        if not (isinstance(f, (list, tuple)) and len(f) == 2):
+            return None
+        return looks.turn_point(f, c) if looks.has_turn(c) else f
 
     def thumbs(self):
         if self._thumbs is None:
@@ -936,7 +990,11 @@ class Builder3:
         return self._thumbs
 
     def faces(self, it):
-        return [f for f in self.P["fidx"].get(it["id"], []) if f.get("t") is None]
+        fs, c = [f for f in self.P["fidx"].get(it["id"], []) if f.get("t") is None], self.cfg(it)
+        if not looks.has_turn(c):
+            return fs
+        ctr = self.center(it)
+        return [dict(f, box=b) for f in fs for b in [looks.turn_box(f["box"], c, ctr)] if b]
 
     def caption(self, u):
         if not self.style.get("captions_on", True) or not u.get("caption"):
@@ -962,7 +1020,7 @@ class Builder3:
             if os.path.exists(cp):
                 out.append((name, cv2.imdecode(np.fromfile(cp, np.uint8), cv2.IMREAD_COLOR)))
                 continue
-            img = self.load(it, 1280)
+            img = self.photo(it, 1280)          # 얼굴 자리는 원래 사진 기준
             ih, iw = img.shape[:2]
             cx, cy = (f["box"][0] + f["box"][2] / 2) * iw, (f["box"][1] + f["box"][3] / 2) * ih
             side = max(f["box"][2] * iw, f["box"][3] * ih) * 1.9
@@ -1008,13 +1066,38 @@ class Builder3:
                 return self.compose_title(lines, dur, ending=True)
             return Montage(ctx, self.thumbs()[::-1], lines, dur)
         u = self.P["slides"][arg]
-        sc = self.slide_scene(u, arg, dur)
+        sc = self.moved_scene(u, arg, dur)
         if u.get("chapter") and not getattr(sc, "no_chapter", False):
             sc.add(ctx.chapter_layer(*u["chapter"]), FADE * 0.6, dur - 0.05, ctx.S(10))
         cap = self.caption(u)
         if cap and not getattr(sc, "cap_baked", False):
             sc.add(ctx.caption_layer(cap, pal=getattr(sc, "pal", None)), FADE + 0.3, dur - 0.1, ctx.S(16))
+        self.put_marks(sc, u, dur)
         return sc
+
+    def moved_scene(self, u, k, dur, still=False):
+        """화면마다 정한 움직임(커지기·작아지기·멈춤)을 적용해 장면을 만듦"""
+        ctx, mv = self.ctx, (self.pr.get("items", {}).get(u["key"]) or {}).get("mv")
+        old = ctx.motion
+        if mv:
+            ctx.motion, ctx.zdir = mv != "none", None if mv == "none" else mv == "in"
+        try:
+            return self.slide_scene(u, k, dur, still)
+        finally:
+            ctx.motion, ctx.zdir = old, None
+
+    def put_marks(self, sc, u, dur):
+        """올려놓은 글자·스티커 (맨 위에, 화면이 나오는 내내)"""
+        W, H = self.ctx.W, self.ctx.H
+        for o in (self.pr.get("items", {}).get(u["key"]) or {}).get("marks") or []:
+            im = looks.mark_image(o, W, H)
+            if im is not None:
+                sc.add(Layer(im, o["x"] * W - im.width / 2, o["y"] * H - im.height / 2), -2.0, dur + FADE + 5, 0)
+
+    def trans(self, i):
+        """i번째 장면으로 넘어올 때 모양"""
+        kind, k, _ = self.scenes[i]
+        return self.P["slides"][k].get("trans") if kind == "slide" else self.P.get("trans") or "fade"
 
     def cover_item(self):
         p = self.style.get("cover") or ""
@@ -1053,17 +1136,24 @@ class Builder3:
             lines = [("big", u["label"])] + ([("sub", u["sub"])] if u.get("sub") else [])
             ov = (ctx.th["ending_overlay"][0], min(0.82, ctx.th["ending_overlay"][1]))
             return Montage(ctx, self.month_thumbs(u), lines, dur, ov, panel=ctx.th["bg"] in ("paper", "notebook"))
+        if u["kind"] == "text":
+            t = [x.strip() for x in core.fill_template(u.get("text") or "", "", self.extra).strip().split("\n")]
+            if th.get("cards"):
+                return self.compose_text(t[0], [x for x in t[1:] if x], dur, self.deco_key(u), zlib.crc32(u["key"].encode("utf-8")) & 0xff)
+            ov = (th["ending_overlay"][0], min(0.82, th["ending_overlay"][1]))
+            return Montage(ctx, self.thumbs(), [("title", t[0])] + [("sub", x) for x in t[1:] if x], dur, ov, panel=th["bg"] in ("paper", "notebook"))
         it = u["items"][0]
         if u["kind"] == "clip":
-            vd = it.get("dur", 4)
-            start = max(0.0, min(vd / 2 - (dur + FADE) / 2, vd - dur - FADE))
+            c, start = self.cfg(it), u["in"]
             fr = core.video_frame(self.path(it), start, 1600)
             if fr is None:
                 fr = np.zeros((720, 1280, 3), np.uint8)
+            fr = looks.turn(fr, c)
             lut = build_lut(fr, st_enh(self.style), th["grade"])
+            full = th["full"] and not is_mismatch(it, W, H, c)
             if still:
-                return ZoomComp(ctx, cv2.resize(apply_grade(fr, lut, th["grade"]), (int(W * 1.06), int(H * 1.06))), dur)
-            return Clip(ctx, self.path(it), start, dur, lut, th["grade"], th["full"] and not is_mismatch(it, W, H), fr)
+                return ClipStill(ctx, self.path(it), start, dur, lut, th["grade"], full, fr, c)
+            return Clip(ctx, self.path(it), start, dur, lut, th["grade"], full, fr, c, u["spd"])
         if u["kind"] == "single" and u.get("card"):
             return self.compose_madecard(u, dur, k)
         if th.get("story") and u["kind"] == "single" and not u.get("first_in_group"):
@@ -1071,7 +1161,7 @@ class Builder3:
         if th.get("cards") and u["kind"] in ("single", "collage"):
             return self.compose_kids(u, dur, k)
         if u["kind"] == "single":
-            if th["full"] and not is_mismatch(it, W, H):
+            if th["full"] and not is_mismatch(it, W, H, self.cfg(it)):
                 img = self.load(it, int(max(W, H) * 1.5))
                 return KenBurns(ctx, img, self.focus_box(it), dur, zin=k % 2 == 0)
             img = self.load(it, int(max(W, H) * 1.2))
@@ -1085,7 +1175,8 @@ class Builder3:
         gk = (self.pr.get("groups", {}).get("deco", {}) or {}).get(u.get("group"))
         if gk in kcards.DECO:
             return gk
-        d = datetime.datetime.fromisoformat(u["items"][0]["date"])
+        src = u["items"] or [it for x in self.P["slides"] if x.get("group") == u.get("group") for it in x["items"]]
+        d = datetime.datetime.fromisoformat(src[0]["date"])
         return kcards.deco_for(u.get("group_label", ""), d.month, d.day)
 
     def look(self, gid):
@@ -1253,6 +1344,42 @@ class Builder3:
             return st
         return kcards.deco_for(title, mm, 15)
 
+    def compose_text(self, title, body, dur, key, seed=0, pics=()):
+        """글자가 주인공인 카드: 이름표 제목 + 하얀 종이에 여러 줄 (줄이 많으면 글자를 줄여서 모두 넣음)"""
+        ctx = self.ctx
+        W, H = ctx.W, ctx.H
+        Z = ctx.Z(1.04)
+        cw, ch = int(W * Z), int(H * Z)
+        ox, oy = (cw - W) / 2, (ch - H) / 2
+        comp = kcards.background(cw, ch, key, seed)
+        portrait = H > W
+        tf = ctx.tf if ctx.tf.endswith(".ttf") else "Jua-Regular.ttf"
+        bf = ctx.bf if ctx.bf.endswith(".ttf") else "Jua-Regular.ttf"
+        banner = kcards.title_banner(title, key, W, H, tf, 1.35 if len(body) < 5 else 1.1, self.label_shape(None, "ending"), self.label_color())
+        for name, size, sx, sy in kcards.sticker_slots(key, W, H, 5 + seed % 7):
+            sp = kcards.sticker(name, int(size * 1.1))
+            paste_rgba(comp, sp, ox + sx - sp.width / 2, oy + sy - sp.height / 2)
+        gap = H * 0.035
+        room = H * (0.9 if not portrait else 0.8) - banner.height - gap
+        paper = None
+        if body:
+            px, py = ctx.S(54), ctx.S(38)
+            for size in (52, 47, 42, 37, 33, 29, 25, 22, 19):
+                st = Stack(bf, ctx.S(size))
+                ls = [x for b in body for x in wrap(b, st, W * (0.72 if not portrait else 0.78))]
+                t, _ = text_image([(x, st, (88, 64, 50, 255)) for x in ls], line_gap=0.42, pad=0)
+                if t.height + py * 2 <= room:
+                    break
+            paper = pill(t, (255, 253, 248, 238), px, py, radius=ctx.S(34), shadow=True, U=ctx.U)
+        total = banner.height + (gap + paper.height if paper is not None else 0)
+        y = oy + (H - total) / 2
+        paste_rgba(comp, banner, ox + (W - banner.width) / 2, y)
+        if paper is not None:
+            paste_rgba(comp, paper, ox + (W - paper.width) / 2, y + banner.height + gap)
+        sc = ZoomComp(ctx, comp, dur, zin=False, drift=(0, 0))
+        sc.cap_baked = sc.no_chapter = True
+        return sc
+
     def compose_title(self, lines, dur, ending=False):
         """오프닝·마무리 카드: 계절 장식 배경 + 큰 구름 제목 + 사진 몇 장 + 스티커."""
         ctx = self.ctx
@@ -1264,6 +1391,8 @@ class Builder3:
         title = texts[0] if texts else ""
         rest = texts[1:]
         key = self.season_key(title)
+        if ending and len(rest) > 2:            # 길게 쓴 인사말은 사진 대신 글로 (줄이 빠지지 않게)
+            return self.compose_text(title, rest, dur, key, 23)
         comp = kcards.background(cw, ch, key, 11 if not ending else 23)
         portrait = H > W
         font = ctx.tf if ctx.tf.endswith(".ttf") else "Jua-Regular.ttf"
@@ -1364,7 +1493,7 @@ class Builder3:
 
     def face_square(self, c, side):
         """아이 얼굴을 가운데 둔 네모 사진 (어깨까지 보이게)"""
-        img = self.load(c["it"], 1600)
+        img = self.photo(c["it"], 1600)
         ih, iw = img.shape[:2]
         bx = c["box"]
         s = int(min(max(bx[2] * iw, bx[3] * ih) * 2.15, iw, ih))
@@ -1516,11 +1645,15 @@ def clean_voices(folder, clips):
     os.makedirs(d, exist_ok=True)
     out = []
     for c in clips:
-        key = zlib.crc32(f"{c['path']}|{c['ss']:.2f}|{c['len']:.2f}|{os.path.getmtime(c['path']) if os.path.exists(c['path']) else 0}".encode("utf-8"))
+        if c.get("ready"):                      # 따로 넣은 목소리·소리는 그대로
+            out.append(c)
+            continue
+        src = c["len"] * c.get("spd", 1.0)
+        key = zlib.crc32(f"{c['path']}|{c['ss']:.2f}|{src:.2f}|{os.path.getmtime(c['path']) if os.path.exists(c['path']) else 0}".encode("utf-8"))
         wav = os.path.join(d, f"{key:08x}.wav")
         try:
             if not os.path.exists(wav):
-                ai.denoise(c["path"], c["ss"], c["len"], wav)
+                ai.denoise(c["path"], c["ss"], src, wav)
             out.append(dict(c, path=wav, ss=0.0))
         except Exception as e:
             print("목소리 잡음 줄이기 실패 (원래 소리로):", e)
@@ -1593,13 +1726,13 @@ def build_audio(P, out_path, total, clips=None):
     for t in tr:
         cmd += ["-i", t["wav"]]
     for c in clips:
-        cmd += ["-ss", f"{c['ss']:.3f}", "-t", f"{c['len'] + 0.1:.3f}", "-i", c["path"]]
+        cmd += ["-ss", f"{c['ss']:.3f}", "-t", f"{c['len'] * c.get('spd', 1.0) + 0.1:.3f}", "-i", c["path"]]
     parts = []
     for k, t in enumerate(tr):
         L = max(0.5, t["length"])
         fo = min(t["fade_out"], L * 0.5)
         delay = int(t["tl_start"] * 1000)
-        parts.append(f"[{k}:a]atrim=start={t['src_start']:.3f}:duration={L:.3f},asetpts=PTS-STARTPTS,"
+        parts.append(f"[{k}:a]atrim=start={t['src_start']:.3f}:duration={L:.3f},asetpts=PTS-STARTPTS,volume={t.get('gain', 1.0):.3f},"
                      f"afade=t=in:st=0:d={t['fade_in']:.2f},afade=t=out:st={max(0, L - fo):.3f}:d={fo:.2f},"
                      f"adelay={delay}|{delay}[s{k}]")
     n = len(tr)
@@ -1613,7 +1746,7 @@ def build_audio(P, out_path, total, clips=None):
     for j, c in enumerate(clips):
         L = c["len"]
         d = int(c["at"] * 1000)
-        parts.append(f"[{n + j}:a]aresample=44100,aformat=channel_layouts=stereo,atrim=0:{L:.3f},asetpts=PTS-STARTPTS,"
+        parts.append(f"[{n + j}:a]aresample=44100,aformat=channel_layouts=stereo,{'atempo=%g,' % c['spd'] if c.get('spd', 1.0) != 1.0 else ''}atrim=0:{L:.3f},asetpts=PTS-STARTPTS,"
                      f"highpass=f=90,volume={c['gain']:.1f}dB,afade=t=in:st=0:d=0.25,afade=t=out:st={max(0, L - 0.5):.3f}:d=0.5,"
                      f"adelay={d}|{d}[c{j}]")
     cm = "".join(f"[c{j}]" for j in range(len(clips)))
@@ -1737,9 +1870,7 @@ def _frame_loop(B, ctx, f0, f1, total, sink, tick=None, cancel=None, t_origin=0.
                 continue
             fr = sc.frame(u)
             if fading:
-                a = (t - (nxt - FADE)) / FADE
-                a = a * a * (3 - 2 * a)
-                fr = cv2.addWeighted(fr, 1 - a, get(i + 1).frame(t - nxt + FADE), a, 0)
+                fr = looks.blend(B.trans(i + 1), fr, get(i + 1).frame(t - nxt + FADE), (t - (nxt - FADE)) / FADE)
             ctx.gi = (k // 3) % 12 * 3  # 필름 입자: 프레임 번호로 고정
             fr = ctx.finish(fr)
             if g < 1.0:
@@ -1812,7 +1943,7 @@ def render3(folder, data, pr, P, out_path, quality="kakao", preview=False, progr
         f0 = int(round(t0 * FPS))
         nfr = int((t1 - t0) * FPS)
         wav = None
-        cs = clean_voices(folder, B.clip_sounds())
+        cs = clean_voices(folder, B.clip_sounds() + B.voice_sounds())
         if P["tracks"] or cs:
             wav = out_path + ".audio.m4a"
             build_audio(P, wav, t1 + 0.5, cs)
@@ -1830,7 +1961,7 @@ def render3(folder, data, pr, P, out_path, quality="kakao", preview=False, progr
     nframes = int(total * FPS)
     W, H = ctx.W, ctx.H
     wav = None
-    cs = clean_voices(folder, B.clip_sounds())
+    cs = clean_voices(folder, B.clip_sounds() + B.voice_sounds())
     if P["tracks"] or cs:
         wav = out_path + ".audio.m4a"
         build_audio(P, wav, total, cs)
@@ -1929,8 +2060,8 @@ def render3(folder, data, pr, P, out_path, quality="kakao", preview=False, progr
             "workers": nw}
 
 
-def still3(folder, data, pr, P, which, width=900, index=None, sample_caption="여기에 사진 설명이 들어가요"):
-    """정지 화면 (JPEG bytes). which: intro / slide / credits / message"""
+def still3(folder, data, pr, P, which, width=900, index=None, sample_caption="여기에 사진 설명이 들어가요", bare=False):
+    """정지 화면 (JPEG bytes). which: intro / slide / credits / message. bare: 올려놓은 글자·스티커 없이"""
     bw, bh = ASPECTS.get(P.get("aspect") or pr["style"].get("aspect"), ASPECTS["16:9"])
     ctx = Ctx(pr["style"], width / max(bw, bh), P.get("aspect"))
     B = Builder3(folder, data, pr, P, ctx)
@@ -1940,17 +2071,20 @@ def still3(folder, data, pr, P, which, width=900, index=None, sample_caption="�
         if index is None:
             index = next((k for k, u in enumerate(P["slides"]) if u["kind"] == "collage" and u.get("chapter")),
                          next((k for k, u in enumerate(P["slides"]) if u["kind"] == "collage"), 0))
+        index = min(max(0, index), len(P["slides"]) - 1)
         i = index + 1
         dur = B.scenes[i][2]
         u = P["slides"][index]
         if sample and pr["style"].get("captions_on", True) and not u.get("caption"):
             u = dict(u, caption=sample_caption)     # 본보기 글씨는 이 그림에만 (진짜 구성은 건드리지 않음)
-        sc = B.slide_scene(u, index, dur, still=True)
+        sc = B.moved_scene(u, index, dur, still=True)
         if u.get("chapter") and not getattr(sc, "no_chapter", False):
             sc.add(ctx.chapter_layer(*u["chapter"]), FADE * 0.6, dur - 0.05, ctx.S(10))
         cap = B.caption(u)
         if cap and not getattr(sc, "cap_baked", False):
             sc.add(ctx.caption_layer(cap, pal=getattr(sc, "pal", None)), FADE + 0.3, dur - 0.1, ctx.S(16))
+        if not bare:
+            B.put_marks(sc, u, dur)
         fr = sc.frame(FADE + dur * 0.55)
     else:
         if which not in kinds:
@@ -1967,8 +2101,9 @@ def slide_thumb(folder, data, pr, P, index, width=480):
     ctx = Ctx(pr["style"], width / max(bw, bh), P.get("aspect"))
     B = Builder3(folder, data, pr, P, ctx)
     u = P["slides"][index]
-    sc = B.slide_scene(u, index, u["dur"], still=True)
-    fr = ctx.finish(sc.frame(FADE + u["dur"] * 0.3))
+    sc = B.moved_scene(u, index, u["dur"], still=True)
+    B.put_marks(sc, u, u["dur"])
+    fr = ctx.finish(sc.frame(FADE + u["dur"] * (0.3 if u["kind"] not in ("text", "month") else 0.8)))
     return cv2.imencode(".jpg", fr, [cv2.IMWRITE_JPEG_QUALITY, 80])[1].tobytes()
 
 

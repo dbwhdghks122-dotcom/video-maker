@@ -1,8 +1,8 @@
 """구성 엔진: 사진 전부를 사진 수에 맞는 자연스러운 길이(보통 7~9분, 또는 정한 길이)에 단독/4컷으로 배치하고, 노래 구간을 활동 경계에 맞춘다."""
-import math, datetime
+import datetime, math, os
 import numpy as np
 
-import core, groups, songs
+import core, groups, looks, songs
 
 INTRO = 6.0
 MONTH_CARD = 2.8              # '10월' 표지 길이
@@ -19,6 +19,69 @@ TEMPO = {"slow": 1.15, "normal": 1.0, "fast": 0.8}   # 장면 템포 (빠르게 
 CLIP_MAX = 5.5
 MIN_SCALE, MAX_SCALE = 0.72, 1.6
 MIN_SLIDE = 2.0
+EXTRA_SEC = 3.6           # 직접 넣은 사진·글자 화면이 나오는 시간
+FADE = looks.FADE
+
+
+def clip_room(it, c):
+    """동영상 조각이 나올 수 있는 가장 긴 시간 (시작 지점·빠르기를 셈에 넣음)"""
+    vd, sp = float(it.get("dur") or 4), float(c.get("spd") or 1)
+    left = vd - min(float(c.get("in") or 0), max(0.0, vd - 0.5)) if c.get("in") is not None else vd - (0.3 if vd > 3.3 else 0)
+    return max(1.5, left / sp)
+
+
+def clip_base(it, c):
+    return min(CLIP_MAX, clip_room(it, c))
+
+
+def clip_start(it, c, dur):
+    """조각이 시작하는 곳(원본 초): 정한 곳, 없으면 가운데"""
+    vd, need = float(it.get("dur") or 4), (dur + FADE) * float(c.get("spd") or 1)
+    if c.get("in") is not None:
+        return min(float(c["in"]), max(0.0, vd - 0.5))
+    return max(0.0, min(vd / 2 - need / 2, vd - need))
+
+
+def add_extras(units_of, extras, byp, icfg, card_paths, skip):
+    """직접 넣은 화면(복사한 사진·글자 화면·나눈 동영상)을 정한 화면 바로 뒤에 끼움. 자리를 잃은 것은 그 활동 끝으로."""
+    where = {}
+    for gid, us in units_of.items():
+        for u in us:
+            for it in u["items"]:
+                where[it["path"]] = (gid, u)
+    for e in extras:
+        key, u = e["id"], None
+        if e.get("kind") == "text":
+            u = {"kind": "text", "items": [], "text": e.get("text") or "", "base": EXTRA_SEC}
+        else:
+            its = [byp[p] for p in e.get("paths") or [] if p in byp and byp[p]["id"] not in skip]
+            if not its:
+                continue
+            c = icfg.get(key, {})
+            if len(its) == 1:
+                it = dict(its[0], xk=key)
+                u = {"kind": "clip" if it["kind"] == "video" else "single", "items": [it], "card": it["kind"] == "photo" and it["path"] in card_paths,
+                     "base": clip_base(it, c) if it["kind"] == "video" else EXTRA_SEC}
+            else:
+                u = {"kind": "collage", "items": [i for i in its if i["kind"] == "photo"][:4], "base": EXTRA_SEC + 0.6}
+                if len(u["items"]) < 2:
+                    continue
+        u.update(key=key, extra=True)
+        gid, near = where.get(e.get("after"), (e.get("group"), None))
+        if gid not in units_of:
+            gid = e.get("group") if e.get("group") in units_of else next(reversed(units_of), None)
+            if gid is None:
+                continue
+        us = units_of[gid]
+        if near is not None:
+            i = us.index(near) + 1
+        elif e.get("after") is None:
+            i = 0
+        else:                                   # 앞 화면이 빠졌으면 찍은 시각으로 자리를 찾음
+            d = byp[e["after"]]["date"] if e.get("after") in byp else "9"
+            i = max((k + 1 for k, x in enumerate(us) if x["items"] and min(it["date"] for it in x["items"]) <= d), default=0)
+        us.insert(i, u)
+        where[key] = (gid, u)
 
 
 def _dt(it):
@@ -136,7 +199,7 @@ def plan(folder, data, scene, pr):
             continue
         p = songs.prepared(s["id"])
         start = float(min(max(0.0, s.get("start", 0.0)), max(0.0, p["dur"] - 10)))
-        S.append({"id": s["id"], "title": m["title"], "wav": p["wav"], "dur": p["dur"], "start": start,
+        S.append({"vol": int(s.get("vol", 100)), "id": s["id"], "title": m["title"], "wav": p["wav"], "dur": p["dur"], "start": start,
                   "L": p["dur"] - start, "beats": p["beats"], "energy": p["energy"], "bpm": p.get("bpm")})
     music_total = sum(s["L"] for s in S) - XF * max(0, len(S) - 1)
 
@@ -165,7 +228,7 @@ def plan(folder, data, scene, pr):
         active.append(its)
     photos_n = sum(1 for its in active for it in its if it["kind"] == "photo")
     clips = [it for its in active for it in its if it["kind"] == "video"]
-    clip_time = sum(min(CLIP_MAX, max(3.0, it.get("dur", 4) - 0.3)) for it in clips)
+    clip_time = sum(clip_base(it, icfg.get(it["path"], {})) for it in clips)
     if photos_n + len(clips) == 0:
         return {"empty": True, "groups": G, "songs": S, "warnings": ["사진이 없어요"], "total": 0, "slides": []}
     asp = style.get("aspect") or "16:9"
@@ -191,21 +254,26 @@ def plan(folder, data, scene, pr):
     if style.get("months", True):
         ms = {(_dt(its[0]).year, _dt(its[0]).month) for its in active if its}
         n_cards = len(ms) if len(ms) > 1 else 0
+    byp = {it["path"]: it for it in data["items"]}
+    extras = [e for e in pr.get("extra") or [] if e.get("kind") == "text" or any(x in byp for x in e.get("paths") or [])]
+    more = sum(float(icfg.get(e["id"], {}).get("dur") or EXTRA_SEC) for e in extras)      # 직접 넣은 화면만큼 더 길게
     if auto:
         natural = INTRO + E + photos_n * AUTO_PER_PHOTO + clip_time + n_cards * MONTH_CARD
         lo = min(AUTO_MIN, INTRO + E + photos_n * D["single"] + clip_time)   # 사진이 적으면 억지로 늘리지 않음
         if style.get("year"):   # 1년 모음: 정해진 길이 없이 고른 사진 수만큼
             T = max(90.0, min(1500.0, natural))
         else:
-            T = min(AUTO_MAX, max(lo, natural))
+            T = min(AUTO_MAX, max(lo, natural)) + more
     elif target <= 0:
-        T = (music_total - 2.5) if S else INTRO + E + photos_n * AUTO_PER_PHOTO + clip_time
+        T = (music_total - 2.5) if S else INTRO + E + photos_n * AUTO_PER_PHOTO + clip_time + more
     else:
         T = target
+    lack = 0.0                              # 노래가 몇 초 모자란지
     fill_max = INTRO + E + photos_n * D["single"] * 1.6 + clip_time   # 사진으로 채울 수 있는 최대 길이
     if S and (auto or target > 0) and music_total < T - 1 and fill_max > music_total:
         warnings.append(f"노래가 {fmt_s(T - music_total)} 모자라요. 곡을 하나 더 넣어주세요. "
                         f"지금은 노래 길이({fmt_s(music_total)})에 맞춰서 만들어요.")
+        lack = T - music_total
         T = music_total - 2.5  # 마지막 곡이 끝나기 전에 부드럽게 마무리
     if not S:
         warnings.append("노래를 넣으면 노래에 맞춰 사진이 넘어가요.")
@@ -318,45 +386,43 @@ def plan(folder, data, scene, pr):
                 single_cnt[x] = single_cnt.get(x, 0) + 1
 
     # ---------- 슬라이드 만들기 (활동 안에서는 시간순)
-    for gi, gp in enumerate(group_plan):
+    units_of, gof = {}, {}
+    for gp in group_plan:
         coll = sorted(gp["coll"], key=lambda it: it["date"])
         chunks = [coll[i:i + 4] for i in range(0, len(coll), 4)]
-        if chunks and len(chunks[-1]) < 4 and len(chunks) > 1:
-            last = chunks.pop()
-            for k, it in enumerate(last):  # 남는 사진은 앞 묶음들에 나눠 넣지 않고 2~3컷으로
-                pass
-            chunks.append(last)
-        units = []
-        for it in gp["single"]:
-            units.append({"kind": "single", "items": [it], "card": it["path"] in card_paths})
-        for ch in chunks:
-            if len(ch) == 1:
-                units.append({"kind": "single", "items": ch})
-            else:
-                units.append({"kind": "collage", "items": ch})
-        for it in gp["clips"]:
-            units.append({"kind": "clip", "items": [it]})
+        units = [{"kind": "single", "items": [it], "card": it["path"] in card_paths} for it in gp["single"]]
+        units += [{"kind": "single" if len(ch) == 1 else "collage", "items": ch} for ch in chunks]
+        units += [{"kind": "clip", "items": [it]} for it in gp["clips"]]
         units.sort(key=lambda u: (0 if u.get("card") else 1, min(x["date"] for x in u["items"])))  # 카드는 활동 맨 앞
-        mine = (pr.get("slide_order") or {}).get(str(gp["g"]["id"]))
+        for u in units:
+            u["key"] = u["items"][0]["path"]
+        if units:
+            units_of[gp["g"]["id"]] = units
+            gof[gp["g"]["id"]] = gp["g"]
+            if story and not (pr.get("slide_order") or {}).get(str(gp["g"]["id"])) and not units[0].get("card"):   # 카드+사진: 활동 첫 화면은 꾸민 카드(4컷)
+                ci = next((j for j, u in enumerate(units) if u["kind"] == "collage"), None)
+                if ci:
+                    units.insert(0, units.pop(ci))
+    add_extras(units_of, extras, byp, icfg, card_paths, out_ids)
+    for gid, units in units_of.items():
+        mine = (pr.get("slide_order") or {}).get(str(gid))
         if mine:                            # 선생님이 정한 순서 (새로 생긴 화면은 바로 앞 화면 뒤에)
             at, rank = {k: i for i, k in enumerate(mine)}, {}
             last = -1.0
-            for j, u in enumerate(units):
-                last = at.get(u["items"][0]["path"], last + 0.001)
+            for u in units:
+                last = at.get(u["key"], last + 0.001)
                 rank[id(u)] = last
             units.sort(key=lambda u: rank[id(u)])
-        elif story and units and not units[0].get("card"):   # 카드+사진: 활동 첫 화면은 꾸민 카드(4컷)
-            ci = next((j for j, u in enumerate(units) if u["kind"] == "collage"), None)
-            if ci:
-                units.insert(0, units.pop(ci))
+        named = next((k for k, u in enumerate(units) if u["kind"] != "text"), 0)      # 활동 이름은 첫 사진 화면에
         for k, u in enumerate(units):
-            u["group"] = gp["g"]["id"]
-            u["group_label"] = gp["g"]["label"]
-            u["first_in_group"] = k == 0
-            if u["kind"] == "single":
+            u["group"], u["group_label"] = gid, gof[gid]["label"]
+            u["first_in_group"], u["head"] = k == named, k == 0
+            if "base" in u:
+                pass
+            elif u["kind"] == "single":
                 u["base"] = D["card"] if u.get("card") else D["single"]
             elif u["kind"] == "clip":
-                u["base"] = min(CLIP_MAX, max(3.0, u["items"][0].get("dur", 4) - 0.3))
+                u["base"] = clip_base(u["items"][0], icfg.get(u["key"], {}))
             else:
                 u["base"] = D["c%d" % len(u["items"])]
             slides.append(u)
@@ -370,23 +436,23 @@ def plan(folder, data, scene, pr):
                 named.setdefault((d.year, d.month), []).append(g["name"])
         months = {(_dt(it).year, _dt(it).month) for u in slides for it in u["items"]}
         out, prev = [], None
-        for u in slides:
-            if u["first_in_group"]:
-                d = _dt(min(u["items"], key=lambda it: it["date"]))
+        for i, u in enumerate(slides):
+            if u["head"]:
+                d = _dt(min((it for x in slides[i:] if x["group"] == u["group"] and not x.get("extra") for it in x["items"]), key=lambda it: it["date"]))
                 ym = (d.year, d.month)
                 if len(months) > 1 and (prev is None or ym > prev):
                     names = list(dict.fromkeys(named.get(ym, [])))
                     out.append({"kind": "month", "items": [], "base": MONTH_CARD, "group": u["group"],
-                                "group_label": u["group_label"], "first_in_group": True, "label": f"{d.month}월", "ym": ym,
+                                "group_label": u["group_label"], "first_in_group": True, "head": True, "label": f"{d.month}월", "ym": ym,
                                 "sub": " · ".join(names[:3]) + (" …" if len(names) > 3 else "")})
                     prev = ym
             out.append(u)
         slides = out
 
     # ---------- 길이 맞추기
-    FIXED = ("clip", "month")
-    body_fixed = sum(u["base"] for u in slides if u["kind"] in FIXED)
-    body_var = sum(u["base"] for u in slides if u["kind"] not in FIXED)
+    fixed_dur = lambda u: u["kind"] in ("clip", "month") or bool(u.get("extra"))
+    body_fixed = sum(u["base"] for u in slides if fixed_dur(u))
+    body_var = sum(u["base"] for u in slides if not fixed_dur(u))
     f = (B - body_fixed) / body_var if body_var else 1.0
     if f > MAX_SCALE:
         f = MAX_SCALE
@@ -396,14 +462,15 @@ def plan(folder, data, scene, pr):
         f = MIN_SCALE
         warnings.append("사진이 아주 많아서 목표 길이보다 길어져요. 사진을 조금 빼거나 목표 길이를 늘려주세요.")
     for u in slides:
-        u["dur"] = u["base"] if u["kind"] in FIXED else u["base"] * f
-        u["key"] = "month:%d-%02d" % u["ym"] if u["kind"] == "month" else u["items"][0]["path"]
+        u["dur"] = u["base"] if fixed_dur(u) else u["base"] * f
+        if u["kind"] == "month":
+            u["key"] = "month:%d-%02d" % u["ym"]
         own = icfg.get(u["key"], {}).get("dur")       # 선생님이 정한 시간 (다른 화면은 그대로 두고 전체 길이가 바뀜)
         u["own"] = own is not None
         if u["own"]:
             u["dur"] = float(own)
             if u["kind"] == "clip":
-                u["dur"] = max(1.5, min(u["dur"], u["items"][0].get("dur", 4) - 0.3))
+                u["dur"] = min(u["dur"], clip_room(u["items"][0], icfg.get(u["key"], {})))
     body = sum(u["dur"] for u in slides)
     T = INTRO + body + E
     bounds = list(np.cumsum([INTRO] + [u["dur"] for u in slides]))  # 각 슬라이드 시작 + 엔딩 시작
@@ -411,10 +478,14 @@ def plan(folder, data, scene, pr):
     # ---------- 노래 구간 (활동이 바뀌는 곳에서 노래도 바뀌게)
     sections = []
     if S:
+        most = max(1, min(len(slides) + 1, int(T // 12)))      # 노래 하나는 12초 이상, 화면이 바뀌는 곳에서만 바뀜
+        if len(S) > most:
+            warnings.append(f"영상이 짧아서 노래는 앞에서 {most}곡만 나와요.")
+            S = S[:most]
         k = len(S)
         # 후보 경계: 슬라이드 시작 시각들 (첫 슬라이드 제외) + 엔딩 시작
         cand = list(range(1, len(slides) + 1))  # bounds 인덱스
-        is_group = {j: (j == len(slides) or slides[j]["first_in_group"]) for j in cand}
+        is_group = {j: (j == len(slides) or slides[j]["head"]) for j in cand}
 
         at = {u["key"]: j for j, u in enumerate(slides)}
         cuts = {int(n): at[key] for n, key in (pr.get("song_cuts") or {}).items() if at.get(key)}     # n번째 노래를 시작할 화면
@@ -493,23 +564,38 @@ def plan(folder, data, scene, pr):
             new_bounds[j] = nb
             prev = nb
         # 노래가 바뀌는 지점도 같이 옮김
+        moved = lambda v: next((nb for ob, nb in zip(bounds, new_bounds) if abs(v - ob) < 1e-6), v)
         for s in sections:
-            for j, (ob, nb) in enumerate(zip(bounds, new_bounds)):
-                if abs(s["t1"] - ob) < 1e-6 and s["t1"] < T:
-                    s["t1"] = nb
-            for j, (ob, nb) in enumerate(zip(bounds, new_bounds)):
-                if abs(s["t0"] - ob) < 1e-6 and s["t0"] > 0:
-                    s["t0"] = nb
+            s["t0"], s["t1"] = moved(s["t0"]) if s["t0"] > 0 else 0.0, moved(s["t1"]) if s["t1"] < T else s["t1"]
+    trans = (pr.get("edit") or {}).get("trans") or "fade"
     for j, u in enumerate(slides):
         u["start"] = new_bounds[j]
         u["dur"] = new_bounds[j + 1] - new_bounds[j]
+        c = icfg.get(u["key"], {})
+        u["trans"] = c.get("tr") or trans                 # 이 화면으로 넘어올 때 모양
+        if u["kind"] == "clip":
+            u["in"], u["spd"] = round(clip_start(u["items"][0], c, u["dur"]), 3), float(c.get("spd") or 1)
+            u["room"] = clip_room(u["items"][0], c)
     end_start = new_bounds[-1]
     T = end_start + E
     if sections:
         sections[-1]["t1"] = T
 
+    # ---------- 넣은 목소리·소리 (붙여 둔 화면을 따라다님)
+    voices, at_key = [], {u["key"]: u for u in slides}
+    rec = os.path.join(core.work_dir(folder), "녹음")
+    for v in pr.get("voices") or []:
+        path = os.path.join(rec, os.path.basename(v["file"]))
+        if not os.path.exists(path):
+            continue
+        u = at_key.get(v.get("key"))
+        t = u["start"] + min(float(v.get("off") or 0), max(0.0, u["dur"] - 0.1)) if u else float(v.get("at") or 0)
+        t = min(max(0.0, t), max(0.0, T - 1.0))
+        voices.append({"id": v["id"], "name": v.get("name") or "목소리", "file": path, "at": round(t, 3), "len": round(min(float(v["dur"]), T - t), 3), "vol": int(v.get("vol", 100)), "key": v.get("key")})
+
     # ---------- 노래 재생 정보
     tracks = []
+    master = int((pr.get("edit") or {}).get("music", 100))
     for s in sections:
         so = S[s["i"]]
         first, last = s["i"] == 0, s["i"] == len(sections) - 1
@@ -521,7 +607,8 @@ def plan(folder, data, scene, pr):
                        "src_start": round(so["start"], 3), "length": round(min(length, avail), 3),
                        "fade_in": 0.4 if first else XF, "fade_out": 3.5 if last else XF + 0.25,
                        "t0": round(s["t0"], 2), "t1": round(s["t1"], 2), "cut": round(max(0.0, avail - length), 1),
-                       "short": round(max(0.0, length - avail), 1), "energy": so["energy"], "bpm": so.get("bpm")})
+                       "short": round(max(0.0, length - avail), 1), "energy": so["energy"], "bpm": so.get("bpm"),
+                       "vol": so["vol"], "gain": round(so["vol"] * master / 10000, 3), "dur": so["dur"]})
         s["title"] = so["title"]
     for t in tracks:
         if t["short"] > 2.0:
@@ -530,11 +617,11 @@ def plan(folder, data, scene, pr):
     # ---------- 자막·장 제목
     caps = {p: v.get("caption", "") for p, v in icfg.items() if v.get("caption")}
     for u in slides:
-        if u["kind"] == "month":
+        if u["kind"] in ("month", "text"):
             u["caption"], u["chapter"] = "", None
             u["song"] = next((s["i"] for s in sections if s["t0"] - 0.01 <= u["start"] < s["t1"]), None)
             continue
-        u["caption"] = next((caps[it["path"]] for it in u["items"] if caps.get(it["path"])), "")
+        u["caption"] = caps.get(u["key"], "") if u.get("extra") else next((caps[it["path"]] for it in u["items"] if caps.get(it["path"])), "")
         d0 = _dt(u["items"][0])
         gname = next((g["name"] for g in G if g["id"] == u["group"]), "")
         u["chapter"] = ((gname, f"{d0.month}월 {d0.day}일") if gname else (u["group_label"], "")) if (u["first_in_group"] and style.get("chapters", True)) else None
@@ -561,7 +648,7 @@ def plan(folder, data, scene, pr):
             s["weight"] = round(float(s["weight"]), 2)
     dates = [it["date"] for g in G for it in g["active"]]
     return {"empty": False, "aspect": asp, "auto_aspect": auto_asp,
-            "groups": G, "slides": slides, "songs": S, "tracks": tracks, "sections": sections,
+            "groups": G, "slides": slides, "songs": S, "tracks": tracks, "voices": voices, "trans": trans, "music": master, "lack": round(lack, 1), "sections": sections,
             "intro": new_bounds[0], "end_start": end_start, "credits": credits, "message": message, "total": T,
             "then_now": then_now, "kid_tn": kid_tn,
             "kids": kids_order, "stats": [stats[k] for k in kids_order] if kids_order else [],

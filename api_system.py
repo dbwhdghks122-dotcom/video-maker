@@ -178,6 +178,8 @@ def api_ai_caption(q, b):
     P = S.plan()
     u = P["slides"][int(b["i"])]
     its = [it for it in u["items"] if it["kind"] == "photo"]
+    if u["kind"] in ("month", "text"):
+        raise RuntimeError("사진 화면에서만 돼요")
     tags = []
     if its and ai.ok("scene"):
         try:
@@ -198,12 +200,12 @@ def api_ai_transcribe(q, b):
         raise RuntimeError("먼저 'AI 기능'에서 말소리 → 자막을 설치해 주세요")
     P = S.plan()
     u = P["slides"][int(b["i"])]
-    it = u["items"][0]
+    it = u["items"][0] if u["items"] else {"kind": ""}
     if it["kind"] != "video":
         raise RuntimeError("동영상 화면에서만 돼요")
     B = render.Builder3(S.folder, S.data, S.pr, P, render.Ctx(S.pr["style"], 0.3, P.get("aspect")))
-    cs = [c for c in B.clip_sounds() if c["path"] == os.path.join(S.folder, it["path"])]
-    ss, ln = (cs[0]["ss"], cs[0]["len"]) if cs else (0.0, min(u["dur"], 8.0))
+    cs = [c for c in B.clip_sounds() if c["path"] == os.path.join(S.folder, it["path"]) and abs(c["ss"] - u["in"]) < 0.01]
+    ss, ln = (cs[0]["ss"], cs[0]["len"] * cs[0]["spd"]) if cs else (u["in"], min(u["dur"], 8.0) * u["spd"])
     return {"text": ai.transcribe(os.path.join(S.folder, it["path"]), ss, ln)}
 
 

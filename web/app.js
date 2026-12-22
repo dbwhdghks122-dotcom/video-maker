@@ -44,6 +44,11 @@ const ICON = {
   folder: P_("M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"), check: P_("M5 12.5l4.5 4.5L19 7.5", 2.6),
   select: '<circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/>' + P_("M8 12.3l2.8 2.8L16 9.6", 2.2),
   cal: '<rect x="3.5" y="5" width="17" height="15.5" rx="3" fill="none" stroke="currentColor" stroke-width="2"/>' + P_("M3.5 10h17M8 3v4M16 3v4", 2),
+  text: P_("M5 6h14M12 6v13M9 19h6"), mic: '<rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="2"/>' + P_("M6 11a6 6 0 0012 0M12 17v4"),
+  sticker: P_("M12 3.5a8.5 8.5 0 108.5 8.5c-4 .8-9.3-4.500-8.500-8.500zM12 3.500c3.500 0 8.500 5 8.500 8.500"), tune: P_("M4 8h9M17 8h3M4 16h3M11 16h9") + '<circle cx="15" cy="8" r="2.200" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="9" cy="16" r="2.200" fill="none" stroke="currentColor" stroke-width="2"/>',
+  crop: P_("M7 3v14h14M3 7h14v14"), trans: '<rect x="3" y="6" width="8" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><rect x="13" y="6" width="8" height="12" rx="2" fill="currentColor"/>', move: P_("M4 9V5a1 1 0 011-1h4M20 15v4a1 1 0 01-1 1h-4M9 9l6 6M9 13V9h4M15 11v4h-4"),
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2.500" fill="none" stroke="currentColor" stroke-width="2"/>' + P_("M16 5.500A1.500 1.500 0 0014.500 4h-9A1.500 1.500 0 004 5.500v9A1.500 1.500 0 005.500 16"), cut: '<circle cx="6.500" cy="17" r="2.600" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="17.500" cy="17" r="2.600" fill="none" stroke="currentColor" stroke-width="2"/>' + P_("M8 15L16.500 4M16 15L7.500 4"),
+  swap: P_("M4 9h14l-3.500-3.500M20 15H6l3.500 3.500"), sound: P_("M4 10v4h3.500L12 18V6L7.500 10zM15.500 9a4 4 0 010 6M18 6.500a7.500 7.500 0 010 11"),
   sparkle: P_("M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5L18 18M6 18l2.5-2.5M15.5 8.5L18 6"),
 };
 const TABS = [["photos", "사진"], ["kids", "아이"], ["story", "구성"], ["music", "노래"], ["make", "완성"]];
@@ -164,7 +169,7 @@ function openSheet(title, body, opts = {}) {
 function paintSheet() {
   const top = stack[stack.length - 1];
   const wrap = $("#sheetWrap");
-  if (!top) { wrap.classList.add("hidden"); wrap.classList.remove("viewer"); document.body.classList.remove("lock"); return; }
+  if (!top) { wrap.classList.add("hidden"); wrap.classList.remove("viewer"); document.body.classList.remove("lock"); $("#sheet").replaceChildren(); return; }
   wrap.classList.toggle("viewer", !!top.opts.viewer);
   document.body.classList.add("lock");
   const sb0 = $("#sheet .sb");
@@ -184,6 +189,7 @@ function paintSheet() {
   if (top.opts.tour) Tour.soon();
 }
 function popSheet() {
+  if (stack.length && stack[stack.length - 1].opts.onBack && stack[stack.length - 1].opts.onBack()) return history.pushState({ sheet: stack.length }, "");     // 창 안의 도구부터 닫음
   const top = stack.pop();
   const v = $("#sheet video, #sheet audio"); if (v) v.pause();
   if (top && top.opts.onClose) top.opts.onClose();
@@ -522,8 +528,9 @@ async function rangeSheet() {
   const st = { a: r.from || null, z: r.to || null };
   let dots = null;
   try {
-    const G = data("groups") || (await need("groups"))[0];
-    dots = {};
+    const G = S.st.analyzed ? data("groups") || (await need("groups"))[0] : null;
+    if (G) dots = {};
+    if (G) 
     [...G.groups.flatMap((g) => g.items), ...(G.outside || [])].forEach((it) => { const k = it.date.slice(0, 10); dots[k] = (dots[k] || 0) + 1; });
   } catch (e) {}
   const save = async (clear) => {
@@ -709,6 +716,8 @@ async function viewPhotos(n) {
     if (!busyUp && st.files && !st.analyzed) top.push(h("div", { class: "card" }, h("p", { class: "desc" }, `사진 ${st.files}장이 올라와 있어요.`), h("button", { class: "btn pri big", onclick: analyze }, "분석 시작")));
     if (!busyUp && st.analyzed) {
       if (st.new_files > 0) top.push(h("div", { class: "warnbox" }, h("span", { class: "grow" }, `분석 안 된 사진 ${st.new_files}장이 있어요.`), h("button", { class: "btn xs pri", onclick: analyze }, "분석하기")));
+      if ((st.bad || []).length) top.push(h("div", { class: "warnbox" }, h("span", { class: "grow" }, `열 수 없는 파일 ${st.bad.length}개는 뺐어요 (${st.bad.slice(0, 2).map((p) => p.split("/").pop()).join(", ")}${st.bad.length > 2 ? " …" : ""})`),
+        h("button", { class: "btn xs gray", onclick: async () => { try { await api("/api/photo/delete", { paths: st.bad }); toast("휴지통으로 옮겼어요"); await refresh(); render(); } catch (e) { fail(e); } } }, "치우기")));
       top.push(h("div", { class: "readycard" }, h("b", {}, `사진 ${st.photos + st.videos}장 준비됐어요`),
         h("small", {}, (st.outside ? `기간 밖 ${st.outside}장은 따로 모아뒀어요 · ` : "") + "더 올릴 사진이 없으면 다음으로 가요")));
       top.push(h("button", { class: "next upnext", onclick: () => setPhotoStep("act") },
@@ -1495,7 +1504,7 @@ async function viewStory(n) {
   const hero = h("div", { class: "card storyhero" },
     h("button", { class: "shpic", style: { aspectRatio: (P.aspect || "16:9").replace(":", "/") }, "aria-label": "바로 보기", onclick: () => timeline(0, null, true) }, h("img", { src: media(`/api/still?w=intro&px=760&n=${P.rev}`), alt: "" }), h("span", { class: "pbtn" }, svg(ICON.play))),
     h("div", { class: "shside" }, h("div", { class: "shrow" }, h("b", {}, fmt(P.total)), h("span", {}, `활동 ${nAct}개` + (P.tracks.length ? ` · 노래 ${P.tracks.length}곡` : ""))),
-    h("div", { class: "shbtn" }, h("button", { class: "btn pri tlopen", onclick: () => timeline(0) }, "시간 편집"), h("button", { class: "btn gray lenbtn", onclick: lenSheet }, "길이·템포"))));
+    h("div", { class: "shbtn" }, h("button", { class: "btn pri tlopen", onclick: () => timeline(0) }, "영상 편집"), h("button", { class: "btn gray lenbtn", onclick: lenSheet }, "길이·템포"))));
   const nodes = [head0, hero, ...P.warnings.map((w) => h("div", { class: "warnbox" }, w))];
   const title = (t, side) => h("div", { class: "sec-title big" }, h("h2", {}, t), side || null);
   const secs = byMonth(P);
@@ -1652,19 +1661,20 @@ function doneBar(r) {
 }
 
 const SONG_C = ["#ff8a5c", "#5aa9f0", "#6cc070", "#f3b63f", "#b783ea", "#ff6f9f"];
-/* 시간 편집 화면 (editor.js) */
+/* 영상 편집 화면 (editor.js, 아래쪽 도구는 editpanels.js) */
 const TL = window.TimelineEditor({ h, svg, ICON, api, media, toast, fail, fmt, colors: SONG_C, ideas: (s) => captionIdeas(s),
   isTop: () => stack.length && !!stack[stack.length - 1].opts.tl,
-  sheet: (body, onClose) => openSheet("", body, { viewer: true, tl: true, tour: "timeline", onClose }),
+  sheet: (body, onClose, onBack) => openSheet("", body, { viewer: true, tl: true, tour: "timeline", onClose, onBack }),
+  style: (k) => closeSheet(() => { S.which = ["intro", "credits", "message"].includes(k) ? k : "intro"; S.makeSeg = "style"; go("make"); }),
   closed: (changed) => { if (!changed) return; stale("plan", "groups", "cleanup"); load("plan").then(() => { S.dirty = false; S.keepScroll = true; if (!stack.length) render(); }).catch(() => {}); } });
 const timeline = (t, key, play) => TL.open(t, key, play);
 const moodCls = (m) => (m === "잔잔" ? "calm" : m === "신나는" ? "up" : "mid");
 function slideCard(s, port) {
   if (s.kind === "month") return h("div", { class: "sl month", id: "sl" + s.i, onclick: () => monthSheet(s) }, h("span", { class: "mn" }, s.label),
     h("div", { class: "grow" }, h("div", { class: "small" }, "달 표지 · " + fmt(s.start)), s.sub ? h("small", {}, s.sub) : null));
-  return h("div", { class: "sl" + (port ? " " + port : ""), id: "sl" + s.i, onclick: () => slideSheet(s) },
+  return h("div", { class: "sl" + (port ? " " + port : ""), id: "sl" + s.i, onclick: () => (s.extra ? timeline(0, s.key) : slideSheet(s)) },
     h("div", { class: "im" }, h("img", { src: media(s.thumb), loading: "lazy", decoding: "async", alt: "" }), h("span", { class: "t" }, `${s.kind === "clip" ? "▶ " : ""}${s.dur.toFixed(1)}초`)),
-    h("div", { class: "meta" }, h("div", { class: "cp" + (s.caption ? "" : " none") }, s.caption || "+ 자막")));
+    h("div", { class: "meta" }, h("div", { class: "cp" + (s.caption ? "" : " none") }, s.caption || (s.kind === "text" ? "글자 화면" : "+ 자막"))));
 }
 function monthSheet(s) {
   openSheet(`${s.label} 표지`, h("div", { class: "col" },
@@ -1689,10 +1699,10 @@ function slideSheet(s) {
   const full = new Image(); full.onload = () => { img.src = full.src; img.classList.remove("ld"); }; full.src = media(`/api/still?w=slide&i=${s.i}&px=760&r=${data("plan").rev}`);
   const patch = (b, msg) => { setItems(s.items, b, msg); closeSheet(); stale("plan", "groups"); load("plan").then(rerender).catch(() => {}); };
   const saveCap = (v) => {
-    v = (v === undefined ? cap.value : v).trim(); s.caption = v; S.keepScroll = true; render(); closeSheet();
-    const old = s.items.length ? s.items[0].caption : "";
-    toast(v ? "자막을 넣었어요" : "자막을 지웠어요", { undo: () => { api("/api/item", { path: s.key, caption: old || null }).then(() => { stale("plan"); load("plan").then(rerender); }).catch(fail); } });
-    api("/api/item", { path: s.key, caption: v }).then(() => stale("plan")).catch(fail);
+    v = (v === undefined ? cap.value : v).trim(); s.caption0 = s.caption; s.caption = v; S.keepScroll = true; render(); closeSheet();
+    const old = s.caption0 || "", save = (t) => api("/api/timeline", { op: "caption", key: s.key, text: t || "" });
+    toast(v ? "자막을 넣었어요" : "자막을 지웠어요", { undo: () => { save(old).then(() => { stale("plan"); load("plan").then(rerender); }).catch(fail); } });
+    save(v).then(() => stale("plan")).catch(fail);
   };
   const lay = async () => {
     try { await api("/api/item", { path: s.key, lay: (s.lay || 0) + 1 }); s.lay = (s.lay || 0) + 1; stale("plan"); await load("plan");
@@ -1722,7 +1732,7 @@ function slideSheet(s) {
     h("div", { class: "actions" },
       s.kind === "collage" ? h("button", { onclick: lay }, "다른 배치로 바꾸기", h("small", {}, "누를 때마다 바뀌어요")) : null,
       s.kind !== "clip" && s.n ? h("button", { onclick: () => viewer(s.items, 0) }, "사진 크게 보고 초점 맞추기") : null,
-      h("button", { onclick: () => closeSheet(() => timeline(0, s.key)) }, "보여주는 시간·순서 바꾸기", h("small", {}, `지금 ${s.dur.toFixed(1)}초`)),
+      h("button", { onclick: () => closeSheet(() => timeline(0, s.key)) }, "영상 편집에서 꾸미기", h("small", {}, `시간 ${s.dur.toFixed(1)}초 · 색감 · 글자 · 스티커`)),
       h("button", { onclick: () => { closeSheet(); make(true, s.i); } }, "여기서부터 미리보기", h("small", {}, "20초")),
       s.kind === "collage" ? h("button", { onclick: () => patch({ single: true }, `${s.n}장 모두 크게 보여줄게요`) }, `${s.n}장 모두 크게 보여주기`) : null,
       s.kind === "single" ? h("button", { onclick: () => patch({ single: false }, "4컷에 넣을게요") }, "4컷에 넣기") : null,
@@ -1741,7 +1751,7 @@ async function viewMusic(n) {
   const ch = L.chosen;
   const trk = (i) => P && !P.empty && P.tracks ? P.tracks[i] : null;
   const total = ch.reduce((a, s) => a + (s.dur - (s.start || 0)), 0) - Math.max(0, ch.length - 1) * 1.4;
-  const enough = ch.length >= 3 && !S.songMore && !(S.st.aux && !S.st.aux.done) && !(P && !P.empty && total < P.total - 5);      // 노래가 넉넉하면 찾기는 접어둠
+  const enough = ch.length >= 3 && !S.songMore && !(S.st.aux && !S.st.aux.done) && !(P && !P.empty && (P.lack > 5 || total < P.total - 5));      // 노래가 넉넉하면 찾기는 접어둠
   const nodes = [head];
   const a = S.st.aux;
   if (a && !a.done) nodes.push(h("div", { class: "card upcard", id: "auxcard" }, h("div", { class: "row" }, h("div", { class: "grow muted small" }, a.label, a.msg ? ` · ${a.msg}` : ""),
@@ -1994,7 +2004,7 @@ async function flushStyle() {
 /** 꾸미기 값 바꾸기. typing: 글자를 쓰는 중이면 손이 멈춘 뒤에 한 번만 저장 */
 function setStyle(k, v, typing) {
   S.st.style[k] = v; pendStyle[k] = v;
-  const img = $("#pvImg"); if (img && k !== "quality") { pvN++; img.classList.add("ld"); $("#pvSpin").classList.remove("hidden"); }
+  const img = $("#pvImg"); if (img && k !== "quality") { pvN++; img.classList.add("ld"); pvSpin(true); }
   clearTimeout(styleT);
   if (typing) styleT = setTimeout(flushStyle, 350); else flushStyle();
 }
@@ -2161,14 +2171,15 @@ function insertVar(v) {
   el.value = el.value.slice(0, a) + v + el.value.slice(b); el.focus(); el.setSelectionRange(a + v.length, a + v.length); setStyle(el.dataset.k, el.value);
 }
 let pvN = 0;
+const pvSpin = (on) => { const s = $("#pvSpin"); if (s) s.classList.toggle("hidden", !on); };       // 그사이 다른 탭으로 갔으면 없음
 function refreshPv() {
   const img = $("#pvImg"); if (!img) return;
-  const k = ++pvN; $("#pvSpin").classList.remove("hidden"); img.classList.add("ld");
+  const k = ++pvN; pvSpin(true); img.classList.add("ld");
   if (Object.keys(pendStyle).length) return;       // 저장이 끝나면 그때 다시 불림
   const url = media(`/api/still?w=${S.which}&px=${IS_PC() ? 1100 : 760}&n=${S.rev}-${k}`);
   const t = new Image();
-  t.onload = () => { if (k !== pvN) return; img.src = url; img.classList.remove("ld"); $("#pvSpin").classList.add("hidden"); };
-  t.onerror = () => { if (k !== pvN) return; img.classList.remove("ld"); $("#pvSpin").classList.add("hidden"); };
+  t.onload = () => { if (k !== pvN) return; img.src = url; img.classList.remove("ld"); pvSpin(false); };
+  t.onerror = () => { if (k !== pvN) return; img.classList.remove("ld"); pvSpin(false); };
   t.src = url;
 }
 function jobBox(j) {
@@ -2177,13 +2188,17 @@ function jobBox(j) {
     h("button", { class: "btn sm", onclick: () => api("/api/cancel", { slot: "main" }) }, "중지")), h("div", { class: "bar-p" }, h("i", { style: { width: pct + "%" } })),
     h("div", { class: "small muted" }, j.eta != null ? `약 ${fmtL(j.eta)} 남음 · 폰 화면을 꺼도 PC에서 계속 만들어요` : "준비 중…"));
 }
+let making = false;
 async function make(preview, from) {
+  if (making) return;                      // 연달아 눌러도 한 번만
+  making = true;
   try {
     const rr = await api("/api/render", from !== undefined ? { preview: true, from } : { preview });
     if (rr && rr.auto_songs) { stale("songs", "plan"); toast(`노래를 안 골라서 받아둔 노래 ${rr.auto_songs}곡을 알아서 넣었어요 (노래 탭에서 바꿀 수 있어요)`, { ms: 5000 }); }
     else toast(from !== undefined ? "이 화면부터 20초 미리보기를 만들어요" : preview ? "앞부분 미리보기를 만들어요" : "영상을 만들기 시작했어요");
     await refresh(); if (S.tab === "make") render(); poll();
   } catch (e) { fail(e); }
+  making = false;
 }
 function play(url, title) {
   openSheet(title, h("div", { class: "col" }, h("video", { src: media(url) + "&r=" + Date.now(), controls: true, autoplay: true, playsinline: true })));

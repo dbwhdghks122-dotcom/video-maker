@@ -1,5 +1,5 @@
 """영상 만들기 서버: PC에서 돌고, 같은 와이파이의 폰이 화면(web/)으로 접속한다. 주소(라우팅)와 HTTP만 여기서 다루고, 기능은 api_* 파일에 있다."""
-import gzip, json, mimetypes, os, secrets, sys, threading, time, traceback, urllib.parse
+import gzip, json, mimetypes, os, re, secrets, sys, threading, time, traceback, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pics
@@ -92,7 +92,7 @@ POST = {
     "/api/ai/caption": (sy.api_ai_caption, "data", 0),
     "/api/ai/transcribe": (sy.api_ai_transcribe, "data", 0),
 }
-UPLOAD = {"/api/upload": pj.handle_upload, "/api/songs/upload": sg.handle_song_upload, "/api/update/zip": sy.handle_update_zip}
+UPLOAD = {"/api/upload": pj.handle_upload, "/api/voice/upload": tl.handle_voice_upload, "/api/songs/upload": sg.handle_song_upload, "/api/update/zip": sy.handle_update_zip}
 NO_ACCESS = {"error": "접속 권한이 없어요. PC 화면의 QR을 다시 찍어주세요"}
 FOREVER = {"Cache-Control": "max-age=31536000, immutable"}     # 주소에 내용 번호가 들어 있는 그림
 CLOSE = {"Connection": "close"}                                 # 본문을 다 안 읽고 답할 때는 연결을 끊음 (다음 요청이 꼬이지 않게)
@@ -129,7 +129,8 @@ class H(BaseHTTPRequestHandler):
                 pass
 
     def _auth(self, q):
-        return secrets.compare_digest(self.headers.get("X-Token", "") or q.get("t", [""])[0], S.token)
+        t = self.headers.get("X-Token", "") or q.get("t", [""])[0]
+        return secrets.compare_digest(t.encode("utf-8", "replace"), S.token.encode())
 
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
@@ -143,6 +144,7 @@ class H(BaseHTTPRequestHandler):
         if not self._auth(q):
             return self._send(403, NO_ACCESS)
         S.last_ping = time.time()
+        was, data = S.folder, S.data
         try:
             if u.path == "/media":
                 return self._media(q.get("p", [""])[0], q.get("dl", ["0"])[0] == "1")
@@ -150,6 +152,8 @@ class H(BaseHTTPRequestHandler):
             if img is not None:
                 return img
         except Exception as e:
+            if S.folder != was or S.data is not data:      # 그리는 사이에 다른 프로젝트를 열었거나 사진이 바뀜
+                return self._send(404, {"error": "없음"}, extra={"Cache-Control": "no-store"})
             print(traceback.format_exc())
             return self._send(500, {"error": str(e)})
         self._call(GET.get(u.path), q, {})
@@ -163,6 +167,8 @@ class H(BaseHTTPRequestHandler):
         elif path == "/api/label.png":
             img = ph.kcards_label(g("shape", "cloud"), g("key", "rainbow"), g("color"), g("text", "우리 반")[:20])
             ctype, extra = "image/png", {"Cache-Control": "max-age=86400"}
+        elif path == "/api/mark.png":
+            img, ctype, extra = tl.mark_png(q), "image/png", {"Cache-Control": "max-age=86400"}
         elif path == "/api/qr.png":
             img, ctype = sy.api_qr(q), "image/png"
         elif path in ("/api/slide_thumb", "/api/still"):
@@ -205,6 +211,7 @@ class H(BaseHTTPRequestHandler):
         if not route:
             return self._send(404, {"error": "not found"})
         fn, needs, lock = route
+        was = S.folder
         try:
             if needs and not S.folder:
                 raise RuntimeError("먼저 프로젝트를 만들어주세요")
@@ -217,6 +224,8 @@ class H(BaseHTTPRequestHandler):
                 r = fn(q, b)
             self._send(200, r)
         except Exception as e:
+            if needs and S.folder != was:      # 답을 만드는 사이에 다른 프로젝트를 열었음 (오류가 아님)
+                return self._send(409, {"error": "다른 프로젝트를 여는 중이에요", "moved": True})
             print(traceback.format_exc())
             self._send(400, {"error": str(e)})
 
@@ -252,11 +261,14 @@ class H(BaseHTTPRequestHandler):
             ctype = "audio/mp4"
         rng = self.headers.get("Range")
         start, end, code = 0, size - 1, 200
-        if rng and rng.startswith("bytes="):
-            a, _, bb = rng[6:].partition("-")
+        mm = re.fullmatch(r"bytes=(\d*)-(\d*)", (rng or "").strip())
+        if mm and (mm[1] or mm[2]):
+            a, bb = mm[1], mm[2]
             start = int(a) if a else max(0, size - int(bb))
             end = min(int(bb) if (a and bb) else size - 1, size - 1)
             code = 206
+            if start > end:                    # 파일 끝을 넘는 구간
+                return self._send(416, "", "text/plain", {"Content-Range": f"bytes */{size}"})
         length = end - start + 1
         self.send_response(code)
         self.send_header("Content-Type", ctype)

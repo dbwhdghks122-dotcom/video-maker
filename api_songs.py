@@ -49,7 +49,8 @@ def api_songs(q, b):
 def api_songs_set(q, b):
     if "chosen" in b:
         old = [s["id"] for s in S.pr.get("songs", [])]
-        S.pr["songs"] = [{"id": c["id"], "start": float(c.get("start", 0))} for c in b["chosen"] if songs.get(c["id"])]
+        vol = {s["id"]: s["vol"] for s in S.pr.get("songs", []) if "vol" in s}       # 편집 화면에서 정한 소리 크기는 그대로
+        S.pr["songs"] = [{"id": c["id"], "start": max(0.0, float(c.get("start") or 0)), **({"vol": vol[c["id"]]} if c["id"] in vol else {})} for c in b["chosen"] if songs.get(c["id"])]
         if [s["id"] for s in S.pr["songs"]] != old:
             S.pr["song_cuts"] = {}          # 노래나 순서가 바뀌면 바뀌는 곳도 다시 자동으로
     S.save()
@@ -120,6 +121,8 @@ def handle_song_upload(h):
     name = urllib.parse.unquote(h.headers.get("X-Name", "노래.mp3"))
     n = int(h.headers.get("Content-Length") or 0)
     data = h.rfile.read(n)
+    if not data or len(data) < n:
+        raise RuntimeError("전송이 끊겼어요. 다시 해주세요")
     m = songs.add_bytes(data, name)
     songs.prepared(m["id"])
     if S.pr is not None and not any(s["id"] == m["id"] for s in S.pr.get("songs", [])):

@@ -1,5 +1,5 @@
 """분석 엔진: 사진·동영상 스캔, 얼굴 검출/분류, 프로젝트 저장, 아이별 사진 선별."""
-import os, time, re, json, hashlib, datetime, threading, subprocess
+import os, time, re, json, hashlib, datetime, threading, subprocess, shutil
 import numpy as np
 import cv2
 from PIL import Image, ImageOps
@@ -133,11 +133,12 @@ def video_frame(path, t, max_side=None):
 
 class VideoReader:
     """구간을 일정 fps로 순서대로 읽기 (ffmpeg 파이프)."""
-    def __init__(self, path, start, length, fps, size):
+    def __init__(self, path, start, length, fps, size, vf=(), speed=1.0):
         self.w, self.h = size
+        length *= speed
         self.proc = subprocess.Popen(
             [ffmpeg_exe(), "-hide_banner", "-loglevel", "error", "-ss", f"{start:.3f}", "-t", f"{length + 0.5:.3f}",
-             "-i", path, "-an", "-vf", f"fps={fps},scale={self.w}:{self.h}", "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
+             "-i", path, "-an", "-vf", ",".join(list(vf) + [f"fps={fps}", f"scale={self.w}:{self.h}"]), "-f", "rawvideo", "-pix_fmt", "bgr24", "-"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=NOWIN)
         self.last = None
 
@@ -479,10 +480,11 @@ def analyze_folder(folder, progress=None, cancel=None, pool=None, inflight=None)
                     progress(done, n, os.path.basename(rel))
     if progress:
         progress(n, n, "얼굴 분류 중")
-    items, faces, embs, scenes = [], [], [], []
+    items, faces, embs, scenes, bad = [], [], [], [], []
     for rel, key in entries:
         cp = cache_path(folder, rel, key)
         if not os.path.exists(cp):
+            bad.append(rel)                    # 깨졌거나 열 수 없는 파일 (1초 안 되는 동영상 포함)
             continue
         try:
             it, fl, em, sc = _read_cache(cp)
@@ -507,7 +509,7 @@ def analyze_folder(folder, progress=None, cancel=None, pool=None, inflight=None)
     labels = cluster(emb, faces)
     for f, l in zip(faces, labels):
         f["cluster"] = int(l)
-    data = {"version": ANALYSIS_VERSION, "folder": folder, "items": items, "faces": faces,
+    data = {"version": ANALYSIS_VERSION, "folder": folder, "items": items, "faces": faces, "bad": bad,
             "analyzed_at": datetime.datetime.now().isoformat(timespec="seconds")}
     np.save(os.path.join(wd, "emb.npy"), emb)
     np.save(os.path.join(wd, "scene.npy"), np.array(scenes, dtype=np.float32).reshape(-1, 1128))
@@ -598,9 +600,12 @@ PROJECT_DEFAULTS = {
     "face_names": {}, "excluded": [], "roster": [],
     "items": {},                                   # 사진 경로 → {"single": True/False, "off": True, "caption": ""}
     "groups": {"assign": {}, "labels": {}, "order": []},
-    "slide_order": {},                             # 활동 → 화면 순서 (시간 편집에서 바꾼 것만)
+    "slide_order": {},                             # 활동 → 화면 순서 (영상 편집에서 바꾼 것만)
     "song_cuts": {},                               # n번째 노래 → 시작할 화면
-    "songs": [],                                   # [{"id": 노래ID, "start": 시작초}]
+    "songs": [],                                   # [{"id": 노래ID, "start": 시작초, "vol": 소리 크기 %}]
+    "extra": [],                                   # 직접 넣은 화면 [{"id": "x:…", "kind": "photo"|"text", "paths": [], "text": "", "after": 앞 화면, "group": 활동}]
+    "voices": [],                                  # 넣은 목소리 [{"id", "file", "name", "dur", "key": 화면, "off": 초, "vol": %}]
+    "edit": {},                                    # 영상 전체 {"trans": 화면 전환, "music": 노래 소리 %}
     "privacy": {},                                 # {아이이름: "out"(사진 빼기) | "blur"(얼굴 가리기)}
     "trashed": {},                                 # 지운 사진 되돌리기용 {휴지통 파일명: {"path", "cfg"}}
     "style": {
@@ -620,15 +625,18 @@ _lock = threading.Lock()
 def load_project(folder):
     p = os.path.join(work_dir(folder), "project.json")
     pr = json.loads(json.dumps(PROJECT_DEFAULTS))
-    if os.path.exists(p):
-        try:
-            d = json.load(open(p, encoding="utf-8"))
-            st = dict(pr["style"])
-            st.update(d.get("style", {}))
-            pr.update(d)
-            pr["style"] = st
-        except Exception:
-            pass
+    if os.path.exists(p) or os.path.exists(p + ".bak"):
+        for f in (p, p + ".bak"):               # 저장하다 꺼져서 파일이 망가졌으면 하루 전 사본으로
+            try:
+                with open(f, encoding="utf-8") as fp:
+                    d = json.load(fp)
+                st = dict(pr["style"])
+                st.update(d.get("style", {}))
+                pr.update(d)
+                pr["style"] = st
+                break
+            except Exception as e:
+                print("프로젝트 파일을 읽지 못했어요:", f, repr(e)[:120])
     else:  # v1 names.json 이어받기
         old = os.path.join(work_dir(folder), "names.json")
         if os.path.exists(old):
@@ -641,8 +649,16 @@ def load_project(folder):
 
 
 def save_project(folder, pr):
+    p = os.path.join(work_dir(folder), "project.json")
     with _lock:
-        write_json(os.path.join(work_dir(folder), "project.json"), pr, indent=1)
+        try:                                    # 하루에 한 번 사본을 남겨 둠
+            if os.path.exists(p) and (not os.path.exists(p + ".bak") or time.time() - os.path.getmtime(p + ".bak") > 86400):
+                with open(p, encoding="utf-8") as fp:
+                    json.load(fp)
+                shutil.copyfile(p, p + ".bak")
+        except Exception:
+            pass
+        write_json(p, pr, indent=1)
 
 
 def cluster_summary(data, min_count=2):

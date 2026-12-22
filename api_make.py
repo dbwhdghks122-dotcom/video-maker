@@ -39,28 +39,39 @@ def _warmer():
 
 
 # ---------------------------------------------------------------- 구성
+SHOWN = ("tune", "rot", "flip", "zoom", "focus", "in", "vol", "spd", "mv", "tr", "marks", "sound")      # 편집 화면이 알아야 하는 설정
+
+
 def api_plan(q, b):
     P = S.plan()
     if P.get("empty"):
         return {"empty": True, "warnings": P["warnings"], "rev": S.rev}
     files = {t["id"]: songs.get(t["id"]) for t in P["tracks"]}
-    tr = [dict({k: t[k] for k in ("id", "title", "t0", "t1", "cut", "short", "src_start", "length", "energy", "bpm", "tl_start", "fade_in", "fade_out")},
+    tr = [dict({k: t[k] for k in ("id", "title", "t0", "t1", "cut", "short", "src_start", "length", "energy", "bpm", "tl_start", "fade_in", "fade_out", "vol", "gain", "dur")},
                mood=songs.mood_of(t["energy"]), url=media_url(files[t["id"]]["path"]) if files[t["id"]] else "",
                own=str(i) in (S.pr.get("song_cuts") or {})) for i, t in enumerate(P["tracks"])]
-    slides = []
+    slides, icfg = [], S.pr.get("items", {})
     keys = thumb_keys(P)
     for k, u in enumerate(P["slides"]):
         v = {"i": k, "kind": u["kind"], "n": len(u["items"]), "start": round(u["start"], 2), "dur": round(u["dur"], 2),
              "group": u["group"], "label": u["group_label"], "first": u["first_in_group"],
              "chapter": u["chapter"], "caption": u["caption"], "song": u["song"], "key": u["key"],
-             "items": [item_view(it) for it in u["items"]], "lay": u.get("lay", 0), "card": bool(u.get("card")), "own": u["own"],
-             "max": round(u["items"][0].get("dur", 4) - 0.3, 1) if u["kind"] == "clip" else 60,
+             "items": [dict(item_view(it), set={k: x for k, x in (icfg.get(it["path"]) or {}).items() if k in SHOWN[:5]}) for it in u["items"]], "lay": u.get("lay", 0), "card": bool(u.get("card")), "own": u["own"],
+             "max": round(u["room"], 1) if u["kind"] == "clip" else 60,
+             "extra": bool(u.get("extra")), "trans": u["trans"], "set": {k: x for k, x in (icfg.get(u["key"]) or {}).items() if k in SHOWN},
              "thumb": f"/api/slide_thumb?i={k}&k={keys[k]}"}
         if u["kind"] == "month":
             v["label"], v["sub"] = u["label"], u.get("sub", "")
+        elif u["kind"] == "text":
+            v["text"] = u["text"]
+        elif u["kind"] == "clip":
+            it = u["items"][0]
+            v["clip"] = {"in": u["in"], "spd": u["spd"], "len": it.get("dur", 4), "url": media_url(os.path.join(S.folder, it["path"])),
+                         "rect": render.clip_rect(it, icfg.get(u["key"]) or {}, S.pr["style"].get("theme"), P.get("aspect"))}
         slides.append(v)
     return {"rev": S.rev, "total": round(P["total"], 1), "intro": round(P["intro"], 2), "end_start": round(P["end_start"], 2),
             "credits": round(P["credits"], 1), "message": round(P["message"], 1), "tracks": tr, "slides": slides,
+            "voices": [{**{k: v[k] for k in ("id", "name", "at", "len", "vol")}, "url": media_url(v["file"])} for v in P["voices"]], "trans": P["trans"], "music": P["music"], "lack": P["lack"], "clip_sound": S.pr["style"].get("clip_sound", True) is not False,
             "stats": P["stats"], "counts": P["counts"], "warnings": P["warnings"], "period": P["period"], "season": P["season"],
             "target": S.pr["style"].get("target", 480), "auto": S.pr["style"].get("auto_len", True), "photos": P["counts"].get("photos"),
             "hidden_out": P.get("hidden_out", 0), "privacy": P.get("privacy", {}), "blurred": len(P.get("blur") or {}),
@@ -107,10 +118,12 @@ def thumb_keys(P):
         first.setdefault(u.get("group"), len(first))     # 몇 번째 활동인지 (자동 이름표 모양이 여기에 맞춰 돌아감)
     for u in P["slides"]:
         g = u.get("group")
-        what = [[it["path"] for it in u["items"]], u["kind"], st.get("theme"), P.get("aspect"), bool(st.get("motion")),
+        mine = [icfg.get(it.get("xk") or it["path"], {}) for it in u["items"]]
+        what = [[it["path"] for it in u["items"]], u["kind"], [[c.get(k) for k in ("tune", "rot", "flip", "zoom", "focus")] for c in mine], icfg.get(u["key"], {}).get("marks"),
+                icfg.get(u["key"], {}).get("mv"), u.get("text"), u.get("in") if u["kind"] == "clip" else 0, st.get("theme"), P.get("aspect"), bool(st.get("motion")),
                 st.get("enhance"), THUMB_W, u.get("lay", 0), u.get("label"), u.get("sub"),
                 [icfg.get(it["path"], {}).get("focus") for it in u["items"]],
-                [blur.get(it["id"]) for it in u["items"]], 4, u.get("group_label"),
+                [blur.get(it["id"]) for it in u["items"]], 5, u.get("group_label"),
                 u.get("caption") if st.get("theme") in ("kids", "story") else "", u.get("first_in_group"),
                 gr.get("deco", {}).get(g), bool(u.get("card")), gr.get("look", {}).get(g),
                 st.get("label_shape"), st.get("label_color"), st.get("act_pics"), first[g] if g else 0,
@@ -182,9 +195,9 @@ def _ai_later(u):
     threading.Thread(target=run, daemon=True).start()
 
 
-def still_bytes(which, i, px):
+def still_bytes(which, i, px, bare=False):
     rev = S.rev
-    key = (rev, which, i, px)
+    key = (rev, which, i, px, bare)
     if key in S.stills:
         return S.stills[key]
     P = S.plan()
@@ -193,7 +206,7 @@ def still_bytes(which, i, px):
     with _still_lock:
         if key in S.stills:
             return S.stills[key]
-        jpg = render.still3(S.folder, S.data, S.pr, P, which, px, i)
+        jpg = render.still3(S.folder, S.data, S.pr, P, which, px, i, bare=bare)
         if len(S.stills) > 40:
             for k in sorted(S.stills, key=lambda k: k[0])[:20]:
                 S.stills.pop(k, None)
@@ -209,7 +222,7 @@ def api_still(q):
     i = q.get("i", [None])[0]
     px = int(q.get("px", ["900"])[0])
     px = 760 if px <= 800 else 1100
-    return still_bytes(which, int(i) if i not in (None, "") else None, px)
+    return still_bytes(which, int(i) if i not in (None, "") else None, px, q.get("bare", [""])[0] == "1")
 
 
 # ---------------------------------------------------------------- 만들기
@@ -230,6 +243,9 @@ def api_render(q, b):
         out = os.path.join(core.work_dir(folder), "미리보기.mp4")
     else:
         out = os.path.join(S.out_dir(), f"{name}_{datetime.datetime.now().strftime('%m%d_%H%M')}{'_초안' if draft else ''}.mp4")
+        base, k = out[:-4], 2
+        while os.path.exists(out):              # 같은 분에 또 만들어도 앞 영상을 덮어쓰지 않게
+            out, k = f"{base}_{k}.mp4", k + 1
 
     def job(j):
         def prog(i, tot):
@@ -424,6 +440,8 @@ def api_kid_videos(q, b):
             st.update({"title": f"{call}의 {{계절}} 이야기", "auto_len": False, "target": max(40, min(100, len(keep) * 3.2)),
                        "credits": False, "chapters": True, "then_now": {}, "kid_tn": False})
             pr["roster"] = [name]
+            pr["extra"] = [e for e in pr.get("extra") or [] if e.get("paths") and all(x in keep for x in e["paths"])]     # 다른 아이 사진·글자 화면·목소리는 빼고
+            pr["voices"], pr["slide_order"], pr["song_cuts"] = [], {}, {}
             P = planner.plan(folder, data, S.scene, pr)
             if P.get("empty"):
                 continue

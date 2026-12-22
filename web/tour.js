@@ -61,7 +61,7 @@ window.MakeTour = (K) => {
     /* ---- 구성 */
     story: { ch: "3 구성", need: ".storyhero", steps: [
       { sel: ".shpic", t: "바로 보기", d: "▶를 누르면 영상을 만들지 않아도 사진과 노래가 이어서 나와요." },
-      { sel: ".tlopen", t: "시간 편집", d: "사진을 더 오래 보여주고 싶을 때만 써요. 안 해도 괜찮아요." },
+      { sel: ".tlopen", t: "영상 편집", d: "시간, 색감, 글자, 스티커를 직접 만지고 싶을 때만 써요. 안 해도 괜찮아요." },
       { sel: ".actlist .acth", act: true, t: "활동 펼치기", d: "달별로 묶은 활동이에요. 하나 눌러볼까요?" },
     ] },
     slides: { ch: "3 구성", need: ".actbox.open .sl", steps: [
@@ -71,10 +71,12 @@ window.MakeTour = (K) => {
       { sel: () => q("#sheet .sugg").closest(".field"), t: "자막 넣기", d: "직접 적거나, 아래 추천을 누르면 바로 들어가요." },
       { sel: "#sheet .actions", t: "다르게 보여주기", d: "크게 보여주기, 4컷에 넣기, 빼기도 여기서 해요.", go: "해볼게요" },
     ] },
-    timeline: { ch: "시간 편집", sheet: true, need: ".tl-clip", when: () => !has(".tl.playing"), pre: () => { const c = [...document.querySelectorAll(".tl-clip")].find((x) => x.style.backgroundImage); if (c && !find(".tl-handle:not(.hidden)")) c.click(); }, steps: [
+    timeline: { ch: "영상 편집", sheet: true, need: ".tl-clip", when: () => !has(".tl.playing"), pre: () => { const c = [...document.querySelectorAll(".tl-clip")].find((x) => x.style.backgroundImage); if (c && !find(".tl-handle:not(.hidden)")) c.click(); }, steps: [
       { sel: ".tl-play", t: "재생", d: "사진과 노래를 이어서 보여줘요. 다시 누르면 멈춰요." },
       { sel: ".tl-scr", t: () => (PC() ? "마우스 휠로 움직이기" : "손가락으로 밀기"), d: () => "가운데 흰 선에 온 화면이 노랗게 골라져요. " + (PC() ? "화면을 바로 눌러도 돼요." : "두 손가락으로 벌리면 넓어져요.") },
       { sel: ".tl-handle:not(.hidden)", t: "노란 손잡이", d: "끌면 이 화면이 더 오래 나와요. 아래 −, + 를 눌러도 돼요." },
+      { sel: ".tl-tools", t: "도구 줄", d: "자막, 글자·스티커, 색감, 자르기, 전환이 여기 있어요. 옆으로 밀면 더 나와요." },
+      { sel: ".tl-plus", t: "더 넣기", d: "빼 둔 사진, 글자만 있는 화면, 목소리를 넣을 수 있어요." },
       { sel: () => (has(".tl-cut") ? ".tl-row.songs" : "#none"), t: "노래 띠", d: "색이 바뀌는 곳의 흰 막대를 끌면, 노래가 바뀌는 곳이 옮겨져요." },
       { sel: "[data-b=undo]", t: "잘못 눌러도 괜찮아요", d: "여기를 누르면 하나씩 되돌아가요. 마음껏 만져보세요.", go: "해볼게요" },
     ] },
@@ -110,7 +112,7 @@ window.MakeTour = (K) => {
   const CHAPTERS = [["사진", "올리기, 활동 이름, 사진 고르기", ["photos0", "wait", "photosUp", "photos", "group", "photosNext"], () => K.go("photos")],
     ["아이", "얼굴에 이름 붙이기, 골고루 확인", ["kids0", "kids", "name", "kcheck"], () => K.go("kids")],
     ["구성", "바로 보기, 자막 넣기", ["story", "slides", "slide"], () => K.go("story")],
-    ["시간 편집", "화면 시간과 노래 바꾸기", ["timeline"], () => K.timeline()],
+    ["영상 편집", "시간, 도구, 더 넣기", ["timeline"], () => K.timeline()],
     ["노래", "찾기, 순서 바꾸기", ["music0", "music1"], () => K.go("music")],
     ["완성", "영상 만들기, 카톡으로 보내기", ["make", "send"], () => K.goMake("make")],
     ["꾸미기", "테마, 제목, 마무리 인사", ["style"], () => K.goMake("style")]];
